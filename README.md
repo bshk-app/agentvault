@@ -143,27 +143,42 @@ A reference is `av://<backend>/<locator>`.
 | age file   | `av://file/NAME`                 | read/write | `av setup` then `av add NAME` (`av rm` to drop) |
 | Keychain   | `av://keychain/<service>/<account>` | read-only | `security add-generic-password -s <service> -a <account> -w` |
 | 1Password  | `av://1p/<Vault>/<Item>/<field>` | read-only  | manage the item in 1Password (`op`); resolves via `op read` |
-| Bitwarden  | `av://bw/<object>/<id-or-search>` | read-only | manage the item in Bitwarden (`bw`); resolves via `bw get` |
+| Bitwarden  | `av://bw/<object>/<id-or-search>` | read-only | manage the item in Bitwarden; resolves from the Bitwarden app with Touch ID |
 
 The age file backend is the only writable one — `av setup` provisions it and `av add` /
 `av rm` manage it. Keychain, 1Password, and Bitwarden are read-only: AgentVault resolves
 them but you populate and rotate them with their own tools.
 
-Bitwarden uses the Password Manager CLI, not the Secrets Manager CLI. Supported
-`<object>` values are `password`, `username`, `uri`, `totp`, and `notes`; full `item`
-JSON is intentionally not exposed as a secret value. For a self-hosted Bitwarden server,
-configure and unlock `bw` first, then run `avd` in an environment where that CLI state is
-available:
+Bitwarden and Vaultwarden need no setup on a Mac where the Bitwarden app is signed in
+with "Unlock with Touch ID" turned on. `avd` reads the vault the app keeps on the Mac
+and asks the app for a Touch ID unlock, the way the browser extension does. There is no
+`bw` CLI to install and no second sign-in, and `avd` never sees the master password.
+
+- `avd` reads the account that is active in the Bitwarden app. A "not found" error names
+  that account.
+- `avd` starts the Bitwarden app when it is not running, and restarts it when it runs
+  but its window process is gone and nothing answers.
+- The vault key stays in `avd`'s memory only. `av lock` and auto-lock drop it, so the
+  next resolve asks for Touch ID again.
+- The app keeps the vault in sync. `avd` sends nothing to the Bitwarden server.
+
+Supported `<object>` values are `password`, `username`, `uri`, `totp` (the current
+code), and `notes`; full `item` JSON is intentionally not exposed as a secret value.
+Prefer item IDs: a name that matches more than one item is an error. Items in the trash
+and passwords that an organization hides from you are not returned.
+
+Without the Bitwarden app (a Linux server, CI), or when `avd` starts with `BW_SESSION`
+set, the backend calls the Password Manager CLI `bw` instead, with your own session:
 
 ```sh
-bw config server https://your.bw.domain.com
+bw config server https://your.bw.domain.com   # self-hosted / Vaultwarden only
 bw login
-export BW_SESSION="$(bw unlock --raw)"
+export BW_SESSION="$(bw unlock --raw)"        # then start avd in this environment
 ```
 
 If your self-hosted server uses a self-signed TLS certificate, set `NODE_EXTRA_CA_CERTS`
-for the `bw` process. AgentVault does not store or refresh `BW_SESSION`; it only invokes
-the already configured `bw` CLI.
+for the `bw` process. On Linux with the Bitwarden app installed, `avd` uses the app's
+biometric unlock in the same way; that path is not tested yet.
 
 ## SOPS
 

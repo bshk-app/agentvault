@@ -34,7 +34,7 @@ Use AgentVault references, not 1Password references:
 | --- | --- | --- |
 | `file` | `av://file/<NAME>` | yes — `av add` / `av rm` |
 | `1p` | `av://1p/<Vault>/<Item>/<field>` | no — resolves with `op read` |
-| `bw` | `av://bw/<object>/<id-or-search>` | no — resolves with `bw get` |
+| `bw` | `av://bw/<object>/<id-or-search>` | no — resolves from the Bitwarden app (Touch ID), else with `bw get` |
 | `keychain` | `av://keychain/<service>/<account>` | no — resolves with macOS `security` |
 
 The 1Password backend id is exactly **`1p`**, never `op`, `1password`, or

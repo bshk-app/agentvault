@@ -188,7 +188,7 @@ profiles:
 | age file | `av://file/NAME` | read/write | `av add NAME` (`av rm NAME` to drop) |
 | Keychain | `av://keychain/<service>/<account>` | read-only | `security add-generic-password -s <service> -a <account> -w` |
 | 1Password | `av://1p/<Vault>/<Item>/<field>` | read-only | manage the item in 1Password (`op`); resolves via `op read` |
-| Bitwarden | `av://bw/<object>/<id-or-search>` | read-only | manage the item in Bitwarden (`bw`); resolves via `bw get` |
+| Bitwarden | `av://bw/<object>/<id-or-search>` | read-only | manage the item in Bitwarden; resolves from the Bitwarden app with Touch ID |
 
 The age file is the only writable backend (`av setup` provisions it, `av add`/`av rm`
 manage it). Keychain, 1Password, and Bitwarden are resolved read-only — populate and
@@ -196,24 +196,37 @@ rotate them with their own tools.
 
 Bitwarden backend details:
 
-- Uses Bitwarden Password Manager CLI `bw`, not Bitwarden Secrets Manager CLI `bws`.
+- On a Mac where the Bitwarden app is signed in with "Unlock with Touch ID" turned on,
+  nothing needs setting up: `avd` reads the vault the app keeps on the Mac and asks the
+  app for a Touch ID unlock, the way the browser extension does. There is no `bw` CLI to
+  install and no second sign-in, and `avd` never sees the master password.
+- `avd` reads the account that is active in the Bitwarden app. A "not found" error names
+  that account.
+- `avd` starts the Bitwarden app when it is not running, and restarts it when it runs
+  but its window process is gone and nothing answers.
+- The vault key stays in `avd`'s memory only. `av lock` and auto-lock drop it, so the
+  next resolve asks for Touch ID again.
 - Supported refs are `av://bw/password/<id-or-search>`,
   `av://bw/username/<id-or-search>`, `av://bw/uri/<id-or-search>`,
-  `av://bw/totp/<id-or-search>`, and `av://bw/notes/<id-or-search>`.
-- Full `av://bw/item/...` JSON is not supported in v1 because partial values inside the
-  item would not be guaranteed to exact-match-redact if printed separately.
-- For self-hosted Bitwarden, configure and unlock `bw` before resolving through
-  AgentVault:
+  `av://bw/totp/<id-or-search>` (the current code), and `av://bw/notes/<id-or-search>`.
+- Full `av://bw/item/...` JSON is not supported because partial values inside the item
+  would not be guaranteed to exact-match-redact if printed separately.
+- Prefer item IDs: a name that matches more than one item is an error. Items in the
+  trash and passwords that an organization hides from you are not returned.
+
+Without the Bitwarden app (a Linux server, CI), or when `avd` starts with `BW_SESSION`
+set, the backend calls the Password Manager CLI `bw` (not the Secrets Manager CLI `bws`)
+instead, with your own session:
 
 ```sh
-bw config server https://your.bw.domain.com
+bw config server https://your.bw.domain.com   # self-hosted / Vaultwarden only
 bw login
-export BW_SESSION="$(bw unlock --raw)"
+export BW_SESSION="$(bw unlock --raw)"        # then start avd in this environment
 ```
 
 If your self-hosted server uses a self-signed TLS certificate, set `NODE_EXTRA_CA_CERTS`
-for the `bw` process. AgentVault does not store or refresh `BW_SESSION`; start or restart
-`avd` from an environment where the intended Bitwarden CLI state is available.
+for the `bw` process. On Linux with the Bitwarden app installed, `avd` uses the app's
+biometric unlock in the same way; that path is not tested yet.
 
 ## Next steps
 

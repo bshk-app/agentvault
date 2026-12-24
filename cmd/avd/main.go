@@ -267,10 +267,11 @@ func registerBackends(reg *backend.Registry, sess *daemon.Session, srv *daemon.S
 	reg.Register("1p", onepassword.New())
 	registered = append(registered, "1p")
 
-	// Lazy: registering does not invoke `bw`. Resolve of av://bw/... shells out to the
-	// real `bw get` and relies on the user's preconfigured Bitwarden CLI server/login/
-	// unlock state, including self-hosted setups via `bw config server ...`.
-	reg.Register("bw", bitwarden.New())
+	// Lazy: registering touches neither the Bitwarden app nor `bw`. Resolve of
+	// av://bw/... reads the vault the Bitwarden app keeps on this machine, unlocked with
+	// Touch ID through the app; without the app it shells out to the real `bw get` with
+	// the user's own bw session. The vault key lives in avd's session and ends with it.
+	reg.Register("bw", bitwarden.New(sess.KeySlot("bw")))
 	registered = append(registered, "bw")
 
 	// Lazy: registering does not invoke `security`. Resolve of av://keychain/... shells

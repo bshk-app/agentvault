@@ -37,7 +37,7 @@ ids — any other name fails with `no backend registered for "<id>"`:
 | --- | --- | --- | --- |
 | `file` | `av://file/<NAME>` | yes — `av add` / `av rm` | AgentVault's own age vault (`av setup`) |
 | `1p` | `av://1p/<Vault>/<Item>/<field>` | no | the 1Password app / `op` CLI |
-| `bw` | `av://bw/<object>/<id-or-search>` | no | the Bitwarden `bw` CLI |
+| `bw` | `av://bw/<object>/<id-or-search>` | no | the Bitwarden app (Touch ID), else the `bw` CLI |
 | `keychain` | `av://keychain/<service>/<account>` | no | macOS Keychain (`security`) |
 
 1Password's id is **`1p`** — never `op`, `1password`, or `onepassword`. `op://…` is
