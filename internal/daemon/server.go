@@ -194,7 +194,7 @@ func (s *Server) SetResolver(r *Resolver) {
 // human at a TTY) and an unwrapper is wired, it unwraps the vault key with one Touch ID
 // (unlockWithUnwrapper) — so the user never has to run `av unlock` first. When noPrompt is
 // true (agents, via AV_NO_PROMPT) it returns ErrLocked WITHOUT prompting, so the agent
-// gets the clean ErrLocked->exit-69 pause instead of blocking on a biometric. With no
+// gets exit 69 and requests approval with an explicit `av unlock`. With no
 // unwrapper it likewise returns ErrLocked (the plain `av unlock` flow is unchanged).
 //
 // WHY gate resolve/add/rm on it: this makes the session open on demand with ONE Touch ID
@@ -507,14 +507,19 @@ func (s *Server) dispatch(cs *connState, req ipc.Request) ipc.Response {
 		if s.presence == nil {
 			return errResp(req.ID, ipc.CodeInternal, "presence not configured")
 		}
-		if err := s.presence.Prompt("Unlock AgentVault"); err != nil {
+		if err := s.session.shareUnlock(unlockByPresence, func() error {
+			if err := s.presence.Prompt("Unlock AgentVault"); err != nil {
+				return err
+			}
+			s.session.Unlock(DefaultTTL)
+			return nil
+		}); err != nil {
 			code := ipc.CodeLocked
 			if errors.Is(err, ErrDenied) {
 				code = ipc.CodeDenied
 			}
 			return errResp(req.ID, code, err.Error())
 		}
-		s.session.Unlock(DefaultTTL)
 		s.audit.Log(audit.Event{Kind: "unlock"})
 		return statusResponse(req.ID, s.session)
 	case "lock":

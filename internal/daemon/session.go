@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/beshkenadze/agentvault/internal/redact"
 )
@@ -52,6 +53,8 @@ type Session struct {
 	ttl time.Duration
 	now func() time.Time
 
+	unlocking singleflight.Group // the native approval in flight, shared by concurrent unlocks
+
 	mu        sync.Mutex
 	unlocked  bool // fresh sessions are locked until Unlock
 	deadline  time.Time
@@ -59,6 +62,7 @@ type Session struct {
 	det       redact.Detector         // optional gitleaks detector for layer 2
 	unwrapper func() ([]byte, error)  // optional Enclave Unwrap (Touch ID) yielding raw identity bytes
 	identity  *lockedValue            // unwrapped age identity bytes (mlock + zeroize); nil while locked
+	opens     uint64                  // sessions opened so far; tells a shared unlock whether one opened after it asked
 }
 
 // NewSession returns a LOCKED session with the given default TTL. The session must be
@@ -130,6 +134,7 @@ func (s *Session) unlockLocked(ttl time.Duration) {
 	s.destroyIssuedLocked()
 	s.unlocked = true
 	s.deadline = s.now().Add(ttl)
+	s.opens++
 }
 
 // Locked reports whether the session is closed: never unlocked, explicitly locked, or
@@ -280,7 +285,7 @@ func (s *Session) setIdentityLocked(b []byte) {
 	s.identity = newLockedValue(string(b))
 }
 
-// unlockWithUnwrapper opens the session by UNWRAPPING the vault key — the unwrap (a
+// unwrapAndOpen opens the session by UNWRAPPING the vault key — the unwrap (a
 // Touch ID via the Secure Enclave) IS the presence proof, so one biometric covers both
 // session-open and key material. The unwrap runs FIRST: if it errors (e.g. the user
 // denied the prompt), the session stays LOCKED and we surface the error unchanged, so a
@@ -295,14 +300,54 @@ func (s *Session) setIdentityLocked(b []byte) {
 // letting a Lock() in that window re-lock + nil the identity so the subsequent store
 // stranded a LIVE mlock'd key in a session reporting LOCKED (never zeroized until a later
 // lock). There is now no state where a locked session holds a live identity.
-func (s *Session) unlockWithUnwrapper(ttl time.Duration) error {
+func (s *Session) unwrapAndOpen(ttl time.Duration) error {
 	b, err := s.unwrapper() // Touch ID — OUTSIDE the lock (do not hold s.mu during a slow prompt)
 	if err != nil {
 		return err // failed unwrap: session stays locked, nothing set
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.unlockLocked(ttl)   // open + clear stale, atomically...
+	s.unlockLocked(ttl)    // open + clear stale, atomically...
 	s.setIdentityLocked(b) // ...then store the key — no concurrent Lock can interleave
 	return nil
+}
+
+// unlockWithUnwrapper is unwrapAndOpen with one native approval shared by concurrent
+// callers (shareUnlock).
+func (s *Session) unlockWithUnwrapper(ttl time.Duration) error {
+	return s.shareUnlock(unlockByUnwrap, func() error { return s.unwrapAndOpen(ttl) })
+}
+
+// The two ways to open a session. They never share an approval: only the unwrap stores
+// the vault identity, so an unwrap that joined a presence-only unlock would report
+// success for a session with no key.
+const (
+	unlockByUnwrap   = "unwrap"
+	unlockByPresence = "presence"
+)
+
+// shareUnlock runs fn — a blocking native approval that, on success, opens the session
+// through unlockLocked — unless one of the same kind is already in flight; then it waits
+// for that one and returns its result. Two native prompts at once cancel each other
+// ("Canceled by another authentication"), so agents that unlock at the same moment must
+// share one prompt instead of all failing.
+//
+// A shared success counts only if the session opened AFTER this caller asked. A flight
+// is still in flight for a moment after it opened the session, and a
+// caller that joins it then — after a Lock that followed the open — would otherwise be
+// told "unlocked" while the session is locked. That caller asks again.
+func (s *Session) shareUnlock(kind string, fn func() error) error {
+	for {
+		before := s.openCount()
+		_, err, _ := s.unlocking.Do(kind, func() (any, error) { return nil, fn() })
+		if err != nil || s.openCount() != before {
+			return err
+		}
+	}
+}
+
+func (s *Session) openCount() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.opens
 }

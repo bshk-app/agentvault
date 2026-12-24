@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,5 +106,47 @@ func TestUnlockUnwrapDeniedStaysLocked(t *testing.T) {
 	}
 	if st := statusOf(t, rpc(t, path, "status")); !st.Locked {
 		t.Fatalf("denied unwrap must leave session locked: %+v", st)
+	}
+}
+
+// gatedPresence blocks in Prompt until released, like a Touch ID prompt on screen.
+type gatedPresence struct {
+	entered chan struct{}
+	release chan struct{}
+	prompts atomic.Int32
+}
+
+func (g *gatedPresence) Prompt(string) error {
+	g.prompts.Add(1)
+	g.entered <- struct{}{}
+	<-g.release
+	return nil
+}
+
+// TestConcurrentUnlockRPCsShareOnePrompt: two agents that run `av unlock` at the same
+// moment share one native prompt on the no-unwrapper path too, and both get "unlocked".
+func TestConcurrentUnlockRPCsShareOnePrompt(t *testing.T) {
+	presence := &gatedPresence{entered: make(chan struct{}, 2), release: make(chan struct{})}
+	path := newUnlockServer(t, NewSession(15*time.Minute), presence)
+
+	resps := make(chan ipc.Response, 2)
+	unlock := func() { resps <- rpc(t, path, "unlock") }
+	go unlock()
+	<-presence.entered // the first prompt is on screen
+	go unlock()
+	select {
+	case <-presence.entered:
+		t.Fatal("a second native prompt started while one was on screen")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(presence.release)
+	for i := 0; i < 2; i++ {
+		if st := statusOf(t, <-resps); st.Locked {
+			t.Fatalf("a caller sharing the prompt must see the session unlocked: %+v", st)
+		}
+	}
+	// Shared, not merely serialized: the caller that waited must not prompt afterwards.
+	if got := presence.prompts.Load(); got != 1 {
+		t.Fatalf("two unlock RPCs caused %d native prompts, want 1", got)
 	}
 }
