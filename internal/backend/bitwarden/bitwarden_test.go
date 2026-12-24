@@ -9,7 +9,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/beshkenadze/agentvault/internal/backend"
 )
@@ -199,6 +198,7 @@ type memKeys struct {
 	mu      sync.Mutex
 	key     []byte
 	session uint64
+	onGet   func() // runs once, after the next Get has read the session number
 }
 
 func newMemKeys() *memKeys { return &memKeys{session: 1} }
@@ -206,6 +206,10 @@ func newMemKeys() *memKeys { return &memKeys{session: 1} }
 func (m *memKeys) Get() ([]byte, uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if f := m.onGet; f != nil {
+		m.onGet = nil
+		defer f()
+	}
 	return bytes.Clone(m.key), m.session
 }
 
@@ -362,19 +366,15 @@ func TestDesktopKeyOfAnotherAccountIsNotReused(t *testing.T) {
 }
 
 // queuedResolve starts a resolve while another one holds the Touch ID prompt, and
-// returns when it has read the vault and reached the wait for that prompt.
-func queuedResolve(b *Backend, run func()) {
-	inner := b.load
-	read := make(chan struct{})
-	var once sync.Once
-	b.load = func() (desktopState, error) {
-		st, err := inner()
-		once.Do(func() { close(read) })
-		return st, err
-	}
+// returns when it has read the vault and taken the number of the session it belongs
+// to. All it can do next is wait for that prompt.
+func queuedResolve(keys *memKeys, run func()) {
+	bound := make(chan struct{})
+	keys.mu.Lock()
+	keys.onGet = func() { close(bound) }
+	keys.mu.Unlock()
 	go run()
-	<-read
-	time.Sleep(20 * time.Millisecond) // from the read to the wait: no I/O in between
+	<-bound
 }
 
 // blockedUnlock makes b's Touch ID prompt stay up until release is closed; asked is
@@ -406,7 +406,7 @@ func TestDesktopLockDuringUnlock(t *testing.T) {
 			}
 			go resolve()
 			<-asked
-			queuedResolve(b, resolve)
+			queuedResolve(keys, resolve)
 			keys.lock()
 			if reopen {
 				keys.unlock(2)
@@ -505,7 +505,7 @@ func TestDesktopReadsTheVaultAgainAfterAPrompt(t *testing.T) {
 // A resolve that waited behind another resolve's Touch ID prompt read the vault before
 // that prompt too. Both must return the vault as it is after the prompt.
 func TestDesktopResolvesReadTheVaultAfterThePrompt(t *testing.T) {
-	b, _, unlocks := desktopBackend(t)
+	b, keys, unlocks := desktopBackend(t)
 	before, userKey := testState(t)
 	after := maps.Clone(before)
 	var items map[string]json.RawMessage
@@ -537,7 +537,7 @@ func TestDesktopResolvesReadTheVaultAfterThePrompt(t *testing.T) {
 	}
 	go resolve()
 	<-asked
-	queuedResolve(b, resolve) // it has read the vault before the sync
+	queuedResolve(keys, resolve) // it has read the vault before the sync
 	synced.Store(true)
 	close(release)
 	for range 2 {
