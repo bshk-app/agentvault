@@ -66,8 +66,8 @@ func sopsUsage() {
 //     set AV_NO_PROMPT, where the session is already OPEN and only the per-call check is
 //     missing (sopsTierGate). Both live in internal/daemon/sops_rpc.go.
 //
-// exitForError's "vault locked — ask a human to unlock" is right for the first and a LOOP
-// for the second: a human runs `av unlock` on an already-unlocked vault, nothing changes,
+// exitForError's "vault locked — run `av unlock`" is right for the first and a LOOP
+// for the second: `av unlock` runs on an already-unlocked vault, nothing changes,
 // the agent retries, the identical error comes back. The daemon writes two different texts
 // precisely so that cannot happen; discarding them here is what made it happen.
 //

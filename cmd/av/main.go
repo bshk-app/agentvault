@@ -24,7 +24,7 @@ import (
 //	0    success (av run also propagates the child's own exit code)
 //	1    generic failure (setup/IO/unexpected daemon error)
 //	2    bad request — usage error or CodeBadRequest (e.g. profile not found)
-//	69   vault locked (CodeLocked) — a human must unlock; cf. EX_UNAVAILABLE
+//	69   vault locked (CodeLocked) — the caller runs `av unlock`; cf. EX_UNAVAILABLE
 //	77   access denied (CodeDenied, dangerous-tier) — cf. EX_NOPERM
 //	80   av read refused (stdout is not a terminal — the secret would leak to a pipe)
 const (
@@ -267,12 +267,12 @@ func stdoutIsTTY() bool {
 
 // runUnlock issues the "unlock" RPC — the call that fires native presence in production —
 // opening the session for the daemon's unlock TTL. On a locked/denied presence it
-// maps the *ipc.RPCError Code to exit 69/77 via exitForError; on success it prints
+// maps the *ipc.RPCError Code to exit 69/77 via unlockExitForError; on success it prints
 // the remaining window from a follow-up status (secret-free).
 func runUnlock() {
 	cl := dialClient()
 	if err := cl.Unlock(); err != nil {
-		os.Exit(exitForError(err))
+		os.Exit(unlockExitForError(err))
 	}
 	_, remaining, err := cl.Status()
 	if err != nil {
@@ -280,6 +280,26 @@ func runUnlock() {
 		return
 	}
 	fmt.Printf("unlocked for %dm\n", remaining/60)
+}
+
+// unlockExitForError is exitForError for `av unlock`. exitForError answers CodeLocked
+// with "run av unlock", which is a loop when unlock itself is what failed, and names
+// CodeDenied "dangerous-tier", which unlock is not. Here CodeLocked means the approval
+// prompt could not be requested, so the daemon's reason (a locked screen, an unreachable
+// Secure Enclave) is printed: it is the only thing that tells the caller what to fix.
+func unlockExitForError(err error) int {
+	var rpc *ipc.RPCError
+	if errors.As(err, &rpc) {
+		switch rpc.Code {
+		case ipc.CodeLocked:
+			fmt.Fprintln(os.Stderr, "av: unlock could not request approval:", rpc.Message)
+			return exitLocked
+		case ipc.CodeDenied:
+			fmt.Fprintln(os.Stderr, "av: unlock was not approved (canceled, failed, or timed out)")
+			return exitDenied
+		}
+	}
+	return exitForError(err)
 }
 
 // runLock issues the "lock" RPC, re-locking the session and clearing issued values.
@@ -385,7 +405,7 @@ func dialClient() *client.Client {
 // noPrompt reports the AV_NO_PROMPT agent opt-out: any non-empty value is truthy (agents
 // set AV_NO_PROMPT=1 — see the generated adapter). When set, a locked daemon session is
 // NOT opened with native presence on demand; resolve/add/rm return CodeLocked (exit 69) so the
-// agent pauses for a human to unlock instead of blocking on a biometric prompt.
+// agent requests approval with an explicit `av unlock` instead of blocking mid-command.
 func noPrompt() bool { return os.Getenv("AV_NO_PROMPT") != "" }
 
 // exitForError maps a client error to an exit code, printing a clear, secret-free
@@ -395,8 +415,9 @@ func noPrompt() bool { return os.Getenv("AV_NO_PROMPT") != "" }
 //
 // CodeLocked prints a FIXED string and discards rpc.Message on purpose: on these RPCs the
 // daemon sends ErrLocked's own "vault locked: authorization not available", which is
-// accurate and says nothing about what to do next. `av sops` is the one caller for which
-// that substitution is wrong — see sopsExitForError, which overrides this case alone.
+// accurate and says nothing about what to do next. `av sops` and `av unlock` are the
+// callers for which that substitution is wrong — see sopsExitForError and
+// unlockExitForError, which override it.
 func exitForError(err error) int {
 	var outdated *client.ErrDaemonOutdated
 	if errors.As(err, &outdated) {
@@ -407,7 +428,7 @@ func exitForError(err error) int {
 	if errors.As(err, &rpc) {
 		switch rpc.Code {
 		case ipc.CodeLocked:
-			fmt.Fprintln(os.Stderr, "av: vault locked — ask a human to unlock")
+			fmt.Fprintln(os.Stderr, "av: vault locked — run `av unlock` to request approval, then retry")
 			return exitLocked
 		case ipc.CodeDenied:
 			fmt.Fprintln(os.Stderr, "av: access denied (dangerous-tier)")

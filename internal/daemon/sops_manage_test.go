@@ -576,7 +576,7 @@ func TestSopsDestroyRefusedKeepsTheKey(t *testing.T) {
 // The fixture is LOCKED and most calls set NoPrompt, so anything checked after the unlock
 // gate comes back CodeLocked. Getting CodeBadRequest here therefore proves the check ran
 // FIRST — and that matters twice over: a request that was always going to be refused must
-// not cost a Touch ID, and an agent told "locked" would go ask a human to unlock, retry the
+// not cost a Touch ID, and an agent told "locked" would run `av unlock`, retry the
 // identical broken request, and be told "locked" again forever.
 //
 // The last case clears NoPrompt, and it is the one that proves the FIRST half directly. With

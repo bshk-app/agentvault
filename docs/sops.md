@@ -241,7 +241,7 @@ Then look for one of these:
 |---|---|
 | `"av" plugin not found: exec: "age-plugin-av": executable file not found in $PATH` | The plugin is not installed, is misnamed, or is not on the `PATH` `sops` sees. |
 | `no identity matched any of the recipients` | Every identity in your `keys.txt` was tried and none could open the file. See below. |
-| `AgentVault: sops unwrap: vault locked — ask a human to run "av unlock"` | The vault is locked and the caller set `AV_NO_PROMPT=1`, so nothing prompted. Run `av unlock`. |
+| `AgentVault: sops unwrap: vault locked — run "av unlock" to request approval, then retry` | The vault is locked and the caller set `AV_NO_PROMPT=1`, so nothing prompted. Run `av unlock` (an agent runs it itself; the user approves the prompt). |
 | `AgentVault: sops unwrap "NAME": dangerous-tier identity needs a fresh presence check, and this caller set no_prompt` | Not the same thing. The session is **open**; a `dangerous`-tier identity wants a check per file and `AV_NO_PROMPT=1` skipped it. `av unlock` changes nothing — re-run without `AV_NO_PROMPT`, or move the identity to `normal`. |
 
 The first two are easy to confuse because both sit under the same generic "Recovery failed

@@ -201,6 +201,19 @@ const (
 	errSecAuthFailed   = -25293
 )
 
+// errSecInteractionNotAllowed (-25308): the system refused to show the Touch ID /
+// passcode prompt at all — the screen is locked, or the process has no GUI session.
+const errSecInteractionNotAllowed = -25308
+
+// IsPromptUnavailable reports whether err is an enclave Unwrap failure caused by the
+// system being unable to SHOW the approval prompt. Nobody was asked, so it is neither a
+// denial nor a broken Enclave: the same unlock succeeds once the screen is unlocked.
+// cmd/avd turns it into a message that says so.
+func IsPromptUnavailable(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) && se.Code == errSecInteractionNotAllowed
+}
+
 // IsUserCanceled reports whether err is an enclave Unwrap failure caused by the user
 // DENYING the Touch ID / passcode prompt (cancel / auth-failed), as opposed to an
 // Enclave that is simply unreachable. cmd/avd maps a true result to daemon.ErrDenied

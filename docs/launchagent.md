@@ -54,11 +54,12 @@ On a build-from-source install the backend reads `launchagent` and the plist lan
 av status          # -> "locked"
 av unlock          # -> a real Touch ID prompt appears reading "Unlock AgentVault"
                    #    touch the sensor -> "unlocked for 15m"; av status -> "unlocked, …"
-av unlock          # then press Esc / cancel -> exit 69 (or 77), message "vault locked …"
+av unlock          # then press Esc / cancel -> exit 77 "unlock was not approved …"
+                   #    (or exit 69 "unlock could not request approval: …")
 ```
 
-If `av unlock` returns immediately with "locked" and **no prompt appears**, `avd`
-is not in the GUI session — re-run `av service on` (which bootstraps it into
+If `av unlock` returns immediately with "unlock could not request approval: …" and
+**no prompt appears** while the screen is unlocked, `avd` is not in the GUI session — re-run `av service on` (which bootstraps it into
 `gui/$(id -u)`), and confirm it is a per-user login item and not a `LaunchDaemon`.
 
 ## Manual fallback (launchctl by hand)

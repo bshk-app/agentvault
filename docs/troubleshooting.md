@@ -14,7 +14,7 @@ on:
 | `0` | success (`av run` also propagates the child's own exit code) | — |
 | `1` | generic failure (setup / IO / unexpected daemon error) | check the stderr message and `av version` |
 | `2` | bad request (usage error, unknown profile/name, bad ref) | fix the command or `agentvault.yaml` |
-| `69` | vault locked | run `av unlock` (or, for an agent, ask a human to) |
+| `69` | vault locked | the agent runs `av unlock` to request native approval from the user (biometrics when available) |
 | `77` | access denied (a `dangerous`-tier secret, Touch ID canceled/failed) | re-run and approve the prompt |
 | `80` | `av read` refused — stdout is not a terminal | use `av run`; `av read` only prints to a real TTY |
 
@@ -72,14 +72,31 @@ av version                        # av and avd versions should now match
 
 ## "vault locked" / exit 69 in an agent
 
-Expected behavior, not a bug. The agent adapter exports `AV_NO_PROMPT=1`, so a locked
-vault returns exit 69 instead of blocking the agent on a Touch ID prompt. A human runs:
+The agent adapter exports `AV_NO_PROMPT=1`, so ordinary secret operations return exit
+69 when the vault is locked. Tell the user you are requesting access, then run this
+command yourself:
 
 ```sh
-av unlock      # Touch ID → "unlocked for 15m"
+av unlock      # native approval (biometrics when available) → "unlocked for 15m"
 ```
 
-…and the agent retries. See [agent integration](agent-integration.md#what-the-agent-must-know).
+The user completes the system prompt using biometrics when available or the platform's
+configured authentication method. Explicit `av unlock` still requests approval with
+`AV_NO_PROMPT=1`; keep it for ordinary secret operations. Do not ask the user to type the
+command. Wait for unlock to succeed, then retry the original operation. If approval is
+canceled, denied, or times out, or authentication is unavailable, stop the dependent
+operation and report the result. Never bypass authentication or repeat prompts in a loop.
+See [agent integration](agent-integration.md#what-the-agent-must-know).
+
+When `av unlock` itself fails, it prints the reason:
+
+| `av unlock` prints | Meaning | Do |
+| --- | --- | --- |
+| `unlock could not request approval: the approval prompt cannot be shown: the screen is locked …` (exit 69) | Nobody was asked: macOS shows no approval prompt on a locked screen, or `avd` has no GUI session. | Ask the user to unlock the screen (not to type `av unlock`), then run `av unlock` again. |
+| `unlock could not request approval: …` with another reason (exit 69) | Authentication is unavailable (for example the Secure Enclave key cannot be reached). | Report the printed reason. |
+| `unlock was not approved (canceled, failed, or timed out)` (exit 77) | The user saw the prompt and did not approve it. | Stop and report; do not prompt again in a loop. |
+
+Agents that run `av unlock` at the same moment share one prompt.
 
 ## `av add` shows a hex string / wrong value stored
 

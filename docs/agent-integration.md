@@ -92,10 +92,10 @@ exec av scrub
 
 Two functional lines:
 
-- `export AV_NO_PROMPT=1` marks this as the **agent path**: a locked vault returns
-  **exit 69** ("pause for a human to unlock") instead of blocking the agent on an
-  on-demand Touch ID prompt it cannot satisfy. The export means every `av` call the agent
-  makes (`av run`/`av read`/`av add`) inherits the opt-out.
+- `export AV_NO_PROMPT=1` marks this as the **agent path**: ordinary secret operations
+  return **exit 69** when the vault is locked. The agent then explicitly runs `av unlock`
+  to request native approval from the user (biometrics when available). `av unlock`
+  still requests approval with this setting; keep it for ordinary secret operations.
 - `exec av scrub` pipes the hook's stdin through the daemon's layer-2 redactor and writes
   the masked result to stdout.
 
@@ -139,9 +139,15 @@ The generated skill/doc teaches the agent these rules. In short:
    the user to paste it.
 4. **`av read` is for a human at a TTY only.** It refuses to print to a pipe or file
    (exit 80), so an agent cannot capture a value through it. Agents use `av run`.
-5. **A locked vault is a pause, not a failure.** With `AV_NO_PROMPT=1`, a locked vault
-   makes `av` exit **69**. The agent should treat exit 69 as "ask a human to run
-   `av unlock`", then retry — never try to bypass it.
+5. **Request access yourself when the vault is locked.** On exit **69** for a locked
+   vault or `av status` reporting `locked`, tell the user you are requesting access,
+   then run `av unlock` yourself. Do not ask the user to type it. The command opens the
+   native approval prompt, using biometrics when available or the platform's configured
+   authentication method. The user approves the prompt. Keep `AV_NO_PROMPT=1` for
+   ordinary secret operations; explicit `av unlock` still requests approval. Retry the
+   original operation only after unlock succeeds. If approval is canceled, denied, or
+   times out, or authentication is unavailable, stop the dependent operation and report
+   the result. Never bypass authentication or repeat prompts in a loop.
 
 ## Verify the integration
 

@@ -448,9 +448,11 @@ func wirePlaintextBackend(reg *backend.Registry, idPath, vaultPath string) error
 // mapEnclaveErr classifies an enclave Unwrap failure for the unlock handler. A user
 // cancel / Touch-ID denial (enclave.IsUserCanceled, matched on the structured OSStatus —
 // never a string) becomes daemon.ErrDenied → CodeDenied, so a cancelled unlock reads as
-// "denied". Any other failure (Enclave unreachable, tampered blob, read error) is
+// "denied". A prompt the system could not show (locked screen) becomes
+// errPromptUnavailable → CodeLocked, with a text `av unlock` prints so the caller knows
+// what to fix. Any other failure (Enclave unreachable, tampered blob, read error) is
 // returned UNCHANGED → CodeLocked. nil passes through. On non-darwin/non-cgo builds
-// enclave.IsUserCanceled is always false, so this is a no-op there.
+// both predicates are always false, so this is a no-op there.
 func mapEnclaveErr(err error) error {
 	if err == nil {
 		return nil
@@ -458,8 +460,13 @@ func mapEnclaveErr(err error) error {
 	if enclave.IsUserCanceled(err) {
 		return daemon.ErrDenied
 	}
+	if enclave.IsPromptUnavailable(err) {
+		return errPromptUnavailable
+	}
 	return err
 }
+
+var errPromptUnavailable = errors.New("the approval prompt cannot be shown: the screen is locked or avd has no GUI session; retry when the screen is unlocked")
 
 // makeProvisioner returns the closure that serves the `setup` RPC: it provisions the
 // local age store (provision.Provision with the injected Wrap + KeychainStore seams) and,

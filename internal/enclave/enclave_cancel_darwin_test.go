@@ -35,3 +35,21 @@ func TestIsUserCanceledTrueForCancelCodes(t *testing.T) {
 		t.Fatal("IsUserCanceled(plain error) must be false")
 	}
 }
+
+// TestIsPromptUnavailable pins the code a locked screen produces (observed in avd's
+// system log as OSStatus -25308). It is a third class next to "denied" and "broken":
+// nobody was asked, so it must not read as a user cancel either.
+func TestIsPromptUnavailable(t *testing.T) {
+	locked := statusError("enclave unwrap", -25308)
+	if !IsPromptUnavailable(fmt.Errorf("unlock: %w", locked)) {
+		t.Fatal("IsPromptUnavailable(wrapped StatusError{-25308}) = false, want true")
+	}
+	if IsUserCanceled(locked) {
+		t.Fatal("a prompt that was never shown must not be classified as a user cancel")
+	}
+	for _, err := range []error{nil, errors.New("nope"), statusError("enclave unwrap", errSecUserCanceled)} {
+		if IsPromptUnavailable(err) {
+			t.Fatalf("IsPromptUnavailable(%v) = true, want false", err)
+		}
+	}
+}

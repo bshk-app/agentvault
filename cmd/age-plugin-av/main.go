@@ -110,7 +110,7 @@ func (i *daemonIdentity) Unwrap(stanzas []*age.Stanza) ([]byte, error) {
 // two situations that need opposite responses: a genuinely locked vault, where `av unlock`
 // is the fix, and a dangerous-tier identity whose fresh per-file check was skipped because
 // this caller set no_prompt — where the vault is already OPEN and `av unlock` changes
-// nothing. Hard-coding the first turns the second into a loop: a human runs `av unlock`,
+// nothing. Hard-coding the first turns the second into a loop: the agent runs `av unlock`,
 // nothing changes, the agent retries, the identical error comes back. cmd/av's renderer
 // maps CodeLocked to its own fixed string and never sees this path, so this is the last
 // layer that can still tell the two apart.

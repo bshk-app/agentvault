@@ -625,7 +625,7 @@ func captureStderr(t *testing.T, fn func()) string {
 func TestSopsExitForErrorRelaysBothLockedMessages(t *testing.T) {
 	const (
 		// sopsLockedMsg("rm") — a genuinely locked vault, where `av unlock` is the fix.
-		lockedVault = `sops rm: vault locked — ask a human to run "av unlock"`
+		lockedVault = `sops rm: vault locked — run "av unlock" to request approval, then retry`
 		// sopsTierGate under no_prompt — the session is OPEN and only the fresh per-call
 		// presence check is missing, so `av unlock` changes nothing.
 		dangerousTier = `sops rm "prod": dangerous-tier identity needs a fresh presence check, and this caller set no_prompt`
@@ -650,7 +650,7 @@ func TestSopsExitForErrorRelaysBothLockedMessages(t *testing.T) {
 // TestSopsExitForErrorFallsBackAndLeavesOtherPathsAlone pins the two edges of the override:
 // what it does with nothing to relay, and what it does NOT do to the rest of av.
 func TestSopsExitForErrorFallsBackAndLeavesOtherPathsAlone(t *testing.T) {
-	const fixed = "av: vault locked — ask a human to unlock"
+	const fixed = "av: vault locked — run `av unlock` to request approval, then retry"
 	// A CodeLocked carrying no message — an older daemon, or a path that sends the bare
 	// code — must still print something actionable rather than "av: ".
 	var code int

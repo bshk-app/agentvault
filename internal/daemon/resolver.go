@@ -88,7 +88,7 @@ func NewResolver(reg *backend.Registry, presence Presence, sess *Session, opts .
 //
 //   - normal: requires an already-unlocked session (the agent runs `av unlock` once,
 //     which fires presence; normal-tier resolve NEVER prompts mid-run). If the session
-//     is locked -> ErrLocked (the agent asks a human to unlock). The value is returned
+//     is locked -> ErrLocked (the agent runs `av unlock` and retries). The value is returned
 //     AND issued into the session, so it is CACHED for the unlock TTL and masked by the
 //     scrub layers.
 //

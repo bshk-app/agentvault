@@ -292,7 +292,7 @@ func TestAgePluginAvEndToEnd(t *testing.T) {
 		// relayed ErrLocked ("vault locked: authorization not available") does not have.
 		// The plugin still invents nothing; the daemon says it, because on this path the
 		// daemon's string is what the human reads.
-		const want = `AgentVault: sops unwrap: vault locked — ask a human to run "av unlock"`
+		const want = `AgentVault: sops unwrap: vault locked — run "av unlock" to request approval, then retry`
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("locked error = %q, want it to carry %q", err, want)
 		}

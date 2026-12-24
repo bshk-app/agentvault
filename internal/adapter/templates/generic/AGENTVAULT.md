@@ -101,7 +101,10 @@ precedence.
   `AV_NO_PROMPT=1`; keep that setting for ordinary secret operations. Wait for unlock
   to succeed, then retry the original operation. If approval is canceled, denied, or
   times out, or authentication is unavailable, stop the dependent operation and report
-  the result. Never bypass authentication or repeat prompts in a loop.
+  the result. Never bypass authentication or repeat prompts in a loop. If `av unlock`
+  prints that the approval prompt cannot be shown, nobody was asked — usually the screen
+  is locked: ask the user to unlock the screen — not to type `av unlock` — and run
+  `av unlock` again once they have.
 
 ## Scrub-coverage contract
 

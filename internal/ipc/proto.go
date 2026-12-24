@@ -33,7 +33,7 @@ func (e *RPCError) Error() string { return e.Message }
 const (
 	CodeInternal     = 1
 	CodeBadRequest   = 2
-	CodeLocked       = 3 // vault locked — agent should ask a human to unlock
+	CodeLocked       = 3 // vault locked — the caller runs `av unlock` to request approval
 	CodeDenied       = 4 // dangerous-tier denied / no presence
 	CodeUnauthorized = 5 // peer-credential check failed
 	CodeRateLimited  = 6 // issuance rate limit tripped — mass enumeration forced a relock

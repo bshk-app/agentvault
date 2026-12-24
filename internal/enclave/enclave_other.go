@@ -31,3 +31,6 @@ func Unwrap(_ []byte) ([]byte, error) { return nil, errUnavailable }
 // cancel), so there is no user-cancel to detect — it always reports false, leaving such
 // a failure mapped to CodeLocked.
 func IsUserCanceled(_ error) bool { return false }
+
+// IsPromptUnavailable mirrors the darwin predicate; with no Enclave there is no prompt.
+func IsPromptUnavailable(_ error) bool { return false }

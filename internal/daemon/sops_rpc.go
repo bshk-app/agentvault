@@ -201,9 +201,10 @@ func (s *Server) sopsFindError(reqID uint64, r *age.X25519Recipient, err error) 
 // so if the advice is not in this string it reaches nobody. Hence it is added here rather
 // than by widening ErrLocked, which other paths and their tests depend on.
 //
-// "ask a human" is deliberate: the caller that sees this set no_prompt, which means it is
-// an agent, and an agent cannot answer a Touch ID. That holds for the management RPCs too
-// — nothing but an agent reaches this text with no_prompt set. It must also stay DIFFERENT
+// The advice is addressed to the reader: the caller that sees this set no_prompt, which
+// means it is an agent, and an agent runs `av unlock` itself — that opens the native
+// approval prompt, which the user answers. "Ask a human to run it" sent agents to the user
+// for a command they can start themselves. It must also stay DIFFERENT
 // from sopsTierGate's message — that pairing is what stops one substituted string from
 // satisfying two situations that need opposite responses.
 //
@@ -220,7 +221,7 @@ func (s *Server) sopsFindError(reqID uint64, r *age.X25519Recipient, err error) 
 // searching their terminal history for an `av sops put` they never ran. Audit Kinds go the
 // other way (sops_put) because their reader is a machine grepping for one RPC.
 func sopsLockedMsg(op string) string {
-	return fmt.Sprintf(`sops %s: vault locked — ask a human to run "av unlock"`, op)
+	return fmt.Sprintf(`sops %s: vault locked — run "av unlock" to request approval, then retry`, op)
 }
 
 // sopsEnsureUnlocked is ensureUnlockedResp with the SOPS path's own locked-vault wording.
