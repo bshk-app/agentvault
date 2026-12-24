@@ -112,6 +112,7 @@ func (r *Resolver) Resolve(profile string, manifestBytes []byte) (map[string]str
 		return nil, fmt.Errorf("%w: profile %q not found", ErrBadRequest, profile)
 	}
 	out := make(map[string]string, len(p))
+	epoch := r.sess.Epoch() // the session this request belongs to; 0 while it is closed
 	for name, e := range p {
 		// The reserved SOPS namespace is refused before ANY per-entry work: before the lock
 		// check, before a dangerous-tier presence prompt, and before the issuance budget is
@@ -140,12 +141,14 @@ func (r *Resolver) Resolve(profile string, manifestBytes []byte) (map[string]str
 		if err := sopsNamespaceRefError(e.Ref); err != nil {
 			return nil, fmt.Errorf("%w: entry %q: %v", ErrBadRequest, name, err)
 		}
+		// Every entry needs the session the request began in, dangerous-tier too: its
+		// fresh presence check adds to an open session, it does not replace one.
+		if epoch == 0 || r.sess.Epoch() != epoch {
+			return nil, ErrLocked
+		}
 		switch e.Tier {
 		case manifest.TierNormal:
-			// Served from an open session; never prompts mid-run.
-			if r.sess.Locked() {
-				return nil, ErrLocked
-			}
+			// Served from the open session; never prompts mid-run.
 		case manifest.TierDangerous:
 			// Fresh presence per dangerous secret; never cached.
 			if err := r.presence.Prompt(fmt.Sprintf("Allow %q to use %s", profile, name)); err != nil {
@@ -173,14 +176,27 @@ func (r *Resolver) Resolve(profile string, manifestBytes []byte) (map[string]str
 		if err != nil {
 			return nil, fmt.Errorf("resolve %s (%s): %w", name, e.Ref, err)
 		}
-		out[name] = sec.Value
 		if e.Tier == manifest.TierNormal {
-			r.sess.Issue(name, sec.Value) // cache normal-tier only; dangerous is NEVER issued
+			// Cache normal-tier only; dangerous is NEVER issued. The value is recorded in
+			// the session the request began in, or not at all: a backend can wait a minute
+			// for its own approval prompt, and the session can lock, expire or be reopened
+			// meanwhile. A value that is not recorded would be masked by nothing, so it
+			// does not leave the daemon.
+			if !r.sess.IssueIn(epoch, name, sec.Value) {
+				return nil, ErrLocked
+			}
 		}
+		out[name] = sec.Value
 		// Append-only audit: ONE entry per issuance, BOTH tiers ("one entry per
 		// dangerous touch"). SECURITY: name/tier/profile only — sec.Value is NEVER
 		// passed (the Event type has no value field).
 		r.audit.Log(audit.Event{Kind: "issue", Name: name, Tier: string(e.Tier), Profile: profile})
+	}
+	// The session the request began in ended meanwhile (an entry can wait a minute for
+	// an approval prompt): a lock revokes the request. The normal-tier values above are
+	// no longer recorded, and a dangerous-tier value must not leave a locked daemon.
+	if r.sess.Epoch() != epoch {
+		return nil, ErrLocked
 	}
 	return out, nil
 }

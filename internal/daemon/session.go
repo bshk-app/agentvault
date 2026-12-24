@@ -62,7 +62,9 @@ type Session struct {
 	det       redact.Detector         // optional gitleaks detector for layer 2
 	unwrapper func() ([]byte, error)  // optional Enclave Unwrap (Touch ID) yielding raw identity bytes
 	identity  *lockedValue            // unwrapped age identity bytes (mlock + zeroize); nil while locked
+	kept      map[string]*lockedValue // key material a backend unlocked for this session (KeySlot)
 	opens     uint64                  // sessions opened so far; tells a shared unlock whether one opened after it asked
+	expiry    *time.Timer             // ends the session at its deadline even when nobody asks (armExpiryLocked)
 }
 
 // NewSession returns a LOCKED session with the given default TTL. The session must be
@@ -115,6 +117,73 @@ func (s *Session) destroyIssuedLocked() {
 		s.identity.Destroy()
 		s.identity = nil
 	}
+	for name, lv := range s.kept {
+		lv.Destroy()
+		delete(s.kept, name)
+	}
+}
+
+// KeySlot is a place in the session for key material a backend unlocked on its own
+// (Bitwarden's vault key, after the Bitwarden app's Touch ID). The key lives and dies
+// with the session: every lock path zeroizes it (destroyIssuedLocked), an expired
+// session does not hand it out, and a new session starts without it. A backend key can
+// so never be used outside the approval that opened the session.
+type KeySlot struct {
+	s    *Session
+	name string
+}
+
+// KeySlot returns the slot called name.
+func (s *Session) KeySlot(name string) *KeySlot { return &KeySlot{s: s, name: name} }
+
+// Get returns a copy of the kept key, or nil when none is kept, and the Epoch of the
+// open session. Epoch 0 is a closed session: nothing can be kept then, so the backend
+// should not unlock.
+func (k *KeySlot) Get() (key []byte, epoch uint64) {
+	k.s.mu.Lock()
+	defer k.s.mu.Unlock()
+	epoch = k.s.epochLocked()
+	if epoch == 0 {
+		return nil, 0
+	}
+	if lv := k.s.kept[k.name]; lv != nil {
+		return []byte(lv.String()), epoch
+	}
+	return nil, epoch
+}
+
+// Put keeps a copy of key until the session ends, if the session numbered epoch is
+// still the open one. Otherwise it keeps nothing and reports false: a key unlocked for
+// one session never enters another.
+func (k *KeySlot) Put(epoch uint64, key []byte) bool {
+	k.s.mu.Lock()
+	defer k.s.mu.Unlock()
+	if epoch == 0 || k.s.epochLocked() != epoch {
+		return false
+	}
+	k.dropLocked()
+	if k.s.kept == nil {
+		k.s.kept = map[string]*lockedValue{}
+	}
+	k.s.kept[k.name] = newLockedValue(string(key))
+	return true
+}
+
+// Drop zeroizes the kept key if the session numbered epoch is still the open one: a
+// request left over from an earlier session cannot drop the key of the current one.
+func (k *KeySlot) Drop(epoch uint64) {
+	k.s.mu.Lock()
+	defer k.s.mu.Unlock()
+	if epoch != 0 && k.s.epochLocked() == epoch {
+		k.dropLocked()
+	}
+}
+
+func (k *KeySlot) dropLocked() {
+	if lv := k.s.kept[k.name]; lv != nil {
+		lv.Destroy()
+		delete(k.s.kept, k.name)
+	}
 }
 
 // Unlock opens the session for the given TTL: it marks the session unlocked, sets the
@@ -135,6 +204,35 @@ func (s *Session) unlockLocked(ttl time.Duration) {
 	s.unlocked = true
 	s.deadline = s.now().Add(ttl)
 	s.opens++
+	s.armExpiryLocked()
+}
+
+// armExpiryLocked (re)starts the timer that ends the session at its deadline. Without
+// it an expired session is closed only when somebody asks (lockedLocked), so an idle
+// daemon would keep the vault identity, backend keys and issued values in memory after
+// the window they were approved for. Caller must hold s.mu.
+func (s *Session) armExpiryLocked() {
+	d := s.deadline.Sub(s.now())
+	if s.expiry == nil {
+		s.expiry = time.AfterFunc(d, s.expire)
+		return
+	}
+	s.expiry.Reset(d)
+}
+
+// expire is the timer's end of the session: the same zeroizing clear as Lock.
+func (s *Session) expire() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.unlocked {
+		return
+	}
+	if !s.expiredLocked() {
+		s.armExpiryLocked() // the deadline moved: Issue refreshes it
+		return
+	}
+	s.unlocked = false
+	s.destroyIssuedLocked()
 }
 
 // Locked reports whether the session is closed: never unlocked, explicitly locked, or
@@ -168,15 +266,50 @@ func (s *Session) Status() (locked bool, remaining time.Duration) {
 func (s *Session) Issue(name, value string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.issueLocked(name, value)
+}
+
+// issueLocked is the body of Issue. It reports whether the value was recorded. Caller
+// must hold s.mu.
+func (s *Session) issueLocked(name, value string) bool {
 	if s.lockedLocked() {
 		s.destroyIssuedLocked() // zeroize+drop stale values; do not record into a closed session
-		return
+		return false
 	}
 	if prior := s.issued[name]; prior != nil {
 		prior.Destroy() // zeroize the buffer being replaced — never leak it
 	}
 	s.issued[name] = newLockedValue(value)
-	s.deadline = s.now().Add(s.ttl)
+	s.deadline = s.now().Add(s.ttl) // the expiry timer sees the new deadline when it fires
+	return true
+}
+
+// Epoch returns the number of the open session, or 0 while the session is closed. Every
+// unlock opens a session with a new number, so two equal non-zero epochs mean that no
+// lock and no new unlock happened in between.
+func (s *Session) Epoch() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.epochLocked()
+}
+
+func (s *Session) epochLocked() uint64 {
+	if s.lockedLocked() {
+		return 0
+	}
+	return s.opens
+}
+
+// IssueIn is Issue for a value that was requested in the session numbered epoch: it
+// records the value only while that session is still the open one, and reports whether
+// it did. A caller that gets false must not hand the value out: nothing would mask it.
+func (s *Session) IssueIn(epoch uint64, name, value string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if epoch == 0 || s.epochLocked() != epoch {
+		return false
+	}
+	return s.issueLocked(name, value)
 }
 
 // Expired reports whether the session's TTL has elapsed.

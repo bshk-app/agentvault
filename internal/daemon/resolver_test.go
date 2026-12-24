@@ -224,3 +224,104 @@ func TestResolveUnknownProfileBadRequest(t *testing.T) {
 		t.Fatalf("unknown profile must be ErrBadRequest, got %v", err)
 	}
 }
+
+// hookBE runs during while it resolves, like something that happens during a backend's
+// own approval prompt.
+type hookBE struct{ during func() }
+
+func (h hookBE) Resolve(string) (backend.Secret, error) {
+	h.during()
+	return backend.Secret{Value: "ghp_late"}, nil
+}
+func (h hookBE) List(string) ([]backend.Meta, error) { return nil, nil }
+
+// A normal-tier value resolved for a session that ended meanwhile would be recorded
+// nowhere, so nothing would mask it: it must not be returned. That holds for a lock, for
+// an expiry, and for a lock followed by a new unlock (the value belongs to the old one).
+func TestResolveNormalIntoSessionThatEndedMeanwhile(t *testing.T) {
+	t.Setenv("AV_TEST_AUTH", "allow")
+	for name, during := range map[string]func(*Session, *time.Time){
+		"locked":   func(s *Session, _ *time.Time) { s.Lock() },
+		"expired":  func(_ *Session, now *time.Time) { *now = now.Add(time.Hour) },
+		"reopened": func(s *Session, _ *time.Time) { s.Lock(); s.Unlock(15 * time.Minute) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			sess := NewSession(15 * time.Minute)
+			now := time.Unix(1_000_000, 0)
+			sess.now = func() time.Time { return now }
+			reg := backend.NewRegistry()
+			reg.Register("mock", hookBE{during: func() { during(sess, &now) }})
+			rv := NewResolver(reg, NewStubPresence(), sess)
+			sess.Unlock(15 * time.Minute)
+
+			vals, err := rv.Resolve("smoke", []byte(manifestYAML))
+			if !errors.Is(err, ErrLocked) || vals != nil {
+				t.Fatalf("want ErrLocked and no values, got err=%v vals=%+v", err, vals)
+			}
+			if sess.Redactor().Redact("ghp_late") != "ghp_late" {
+				t.Fatal("the value was recorded in a session it was not requested in")
+			}
+		})
+	}
+}
+
+// lockingPresence ends the session during a dangerous-tier prompt.
+type lockingPresence struct{ sess *Session }
+
+func (l lockingPresence) Prompt(string) error { l.sess.Lock(); return nil }
+
+// A manifest mixes tiers. Whatever the order, a session that ends during the
+// dangerous-tier prompt must not let the normal-tier value out: it is no longer recorded.
+func TestResolveMixedTiersWhenSessionEndsDuringDangerousPrompt(t *testing.T) {
+	t.Setenv("AV_TEST_AUTH", "allow")
+	for range 20 { // map iteration picks the order: cover both
+		reg := backend.NewRegistry()
+		reg.Register("mock", mockBE{data: map[string]string{"GH": "ghp_xyz", "DK": "dk_DANGEROUS"}})
+		sess := NewSession(15 * time.Minute)
+		rv := NewResolver(reg, lockingPresence{sess: sess}, sess)
+		sess.Unlock(15 * time.Minute)
+
+		vals, err := rv.Resolve("mixed", []byte(mixedManifestYAML))
+		if !errors.Is(err, ErrLocked) || vals != nil {
+			t.Fatalf("want ErrLocked and no values, got err=%v vals=%+v", err, vals)
+		}
+	}
+}
+
+// A dangerous-tier value is recorded nowhere, but a lock still revokes the request that
+// asked for it: nothing leaves a daemon that locked meanwhile.
+func TestResolveDangerousIntoSessionThatLockedMeanwhile(t *testing.T) {
+	t.Setenv("AV_TEST_AUTH", "allow")
+	sess := NewSession(15 * time.Minute)
+	reg := backend.NewRegistry()
+	reg.Register("mock", hookBE{during: sess.Lock})
+	rv := NewResolver(reg, NewStubPresence(), sess)
+	sess.Unlock(15 * time.Minute)
+
+	vals, err := rv.Resolve("danger", []byte(dangerousManifestYAML))
+	if !errors.Is(err, ErrLocked) || vals != nil {
+		t.Fatalf("want ErrLocked and no values, got err=%v vals=%+v", err, vals)
+	}
+}
+
+// promptCounter counts dangerous-tier prompts.
+type promptCounter struct{ n int }
+
+func (p *promptCounter) Prompt(string) error { p.n++; return nil }
+
+// The server checks the session before it calls Resolve, and the session can lock in
+// between. A request that begins in a closed session gets nothing, dangerous-tier too:
+// no presence prompt, no backend call.
+func TestResolveDangerousInAClosedSession(t *testing.T) {
+	t.Setenv("AV_TEST_AUTH", "allow")
+	sess := NewSession(15 * time.Minute)
+	reg := backend.NewRegistry()
+	reg.Register("mock", hookBE{during: func() { t.Error("the backend ran for a locked daemon") }})
+	prompts := &promptCounter{}
+	rv := NewResolver(reg, prompts, sess)
+
+	vals, err := rv.Resolve("danger", []byte(dangerousManifestYAML))
+	if !errors.Is(err, ErrLocked) || vals != nil || prompts.n != 0 {
+		t.Fatalf("want ErrLocked, no values, no prompt; got err=%v vals=%+v prompts=%d", err, vals, prompts.n)
+	}
+}
