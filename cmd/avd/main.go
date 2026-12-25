@@ -201,7 +201,7 @@ func auditLogPath(socketPath string, ownSocket bool, stateDir string) (path, leg
 // the two places can be on different filesystems (a tmpfs runtime directory on Linux).
 // The copy goes to a temporary file and gets its name only when it is complete, so a
 // daemon that is killed in the middle leaves no half log. A log that exists at the new
-// place is never replaced, and on an error the earlier file stays where it is.
+// place is never replaced. On an error the earlier file stays the only log.
 func moveAuditLog(legacy, path string) error {
 	if legacy == path {
 		return nil
@@ -212,36 +212,49 @@ func moveAuditLog(legacy, path string) error {
 	if _, err := os.Lstat(path); err == nil {
 		return nil
 	}
-	src, err := os.Open(legacy)
-	if os.IsNotExist(err) {
-		return nil
+	if _, err := os.Lstat(legacy); os.IsNotExist(err) {
+		return nil // no earlier log
 	}
-	if err != nil {
-		return err
-	}
-	defer src.Close()
 	tmp := path + ".moving"
-	dst, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
+	if err := copyFile(legacy, tmp); err != nil {
 		return err
 	}
 	defer os.Remove(tmp)
-	if _, err = io.Copy(dst, src); err == nil {
-		err = dst.Sync()
-	}
-	if cerr := dst.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
 	if err := os.Link(tmp, path); err != nil { // a link never replaces a file
 		if os.IsExist(err) {
 			return nil
 		}
 		return err
 	}
-	return os.Remove(legacy)
+	if err := os.Remove(legacy); err != nil {
+		_ = os.Remove(path) // or the next start would find two logs and take the copy
+		return err
+	}
+	return nil
+}
+
+// copyFile copies src to dst (0600, replacing dst) and closes both: Windows removes a
+// file only when nobody has it open.
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err = io.Copy(out, in); err == nil {
+		err = out.Sync()
+	}
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(dst)
+	}
+	return err
 }
 
 // openAuditLogAt opens the audit log at path. It stays at legacy, where it worked

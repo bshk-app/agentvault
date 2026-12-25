@@ -132,3 +132,37 @@ func TestInstanceLockIsNeverOnARemovedFile(t *testing.T) {
 		t.Fatalf("a second daemon got err = %v, want errInstanceLocked", err)
 	}
 }
+
+// The same moment, a little earlier: the stopping daemon has removed its lockfile but
+// still holds the flock. The starting daemon has that file open; the flock refuses it.
+// The path is free, so it must not report "already running".
+func TestInstanceLockIgnoresTheLockOnARemovedFile(t *testing.T) {
+	path := shortSocketPath(t) + ".lock"
+	stopping, err := acquireInstanceLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed := false
+	beforeFlock = func() {
+		if !removed {
+			removed = true
+			if err := os.Remove(path); err != nil { // the stopping daemon's release, up to its unlock
+				t.Error(err)
+			}
+		}
+	}
+	t.Cleanup(func() { beforeFlock = func() {} })
+
+	starting, err := acquireInstanceLock(path)
+	if err != nil {
+		t.Fatalf("the starting daemon was refused although the path is free: %v", err)
+	}
+	defer starting.release(path)
+	if !starting.owns(path) || stopping.owns(path) {
+		t.Fatalf("starting owns = %v, stopping owns = %v, want true and false", starting.owns(path), stopping.owns(path))
+	}
+	stopping.release(path) // must leave the starting daemon's lockfile
+	if !exists(path) || !starting.owns(path) {
+		t.Fatal("the stopping daemon removed the lockfile of the starting one")
+	}
+}

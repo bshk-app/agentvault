@@ -24,22 +24,25 @@ func acquireInstanceLock(path string) (instanceLock, error) {
 			return nil, fmt.Errorf("open lockfile: %w", err)
 		}
 		beforeFlock()
-		if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-			_ = f.Close()
+		l := fileInstanceLock{f: f}
+		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		current := l.owns(path)
+		if err == nil && current {
+			return l, nil
+		}
+		if err == nil {
+			_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		}
+		_ = f.Close()
+		if current {
 			if errors.Is(err, unix.EWOULDBLOCK) {
 				return nil, errInstanceLocked
 			}
 			return nil, fmt.Errorf("flock lockfile: %w", err)
 		}
-		l := fileInstanceLock{f: f}
-		if l.owns(path) {
-			return l, nil
-		}
-		// A daemon that stopped just now removed the file between the open and the
-		// flock. A lock on a file without a name excludes nobody: take the file that
-		// is at the path now.
-		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-		_ = f.Close()
+		// The file is no longer the one at the path: a daemon that stopped just now
+		// removed it between the open and the flock. Its lock says nothing about the
+		// path, held or not: take the file that is at the path now.
 	}
 	return nil, fmt.Errorf("lockfile %s keeps being replaced", path)
 }

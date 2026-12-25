@@ -185,3 +185,35 @@ func TestOpenAuditLogStaysInTheEarlierLogWhenTheMoveFails(t *testing.T) {
 		t.Fatalf("a second log was made at the new place: %v", err)
 	}
 }
+
+// The earlier log is copied but cannot be removed (its directory is read-only). The
+// copy must go away again: with two logs the next start would take the copy, and the
+// lines written to the earlier log since then would be left behind.
+func TestMoveAuditLogLeavesOneLogWhenTheEarlierOneCannotBeRemoved(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("needs a directory that chmod makes read-only")
+	}
+	dir := t.TempDir()
+	old := filepath.Join(dir, "cache")
+	if err := os.Mkdir(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacy, path := filepath.Join(old, "audit.jsonl"), filepath.Join(dir, "state", "audit.jsonl")
+	if err := os.WriteFile(legacy, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(old, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(old, 0o700) })
+
+	if err := moveAuditLog(legacy, path); err == nil {
+		t.Fatal("moveAuditLog reported success although the earlier log is still there")
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("a copy was left at the new place: %v", err)
+	}
+	if b, _ := os.ReadFile(legacy); string(b) != "old\n" {
+		t.Fatalf("the earlier log = %q, want it kept", b)
+	}
+}
