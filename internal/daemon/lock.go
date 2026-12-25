@@ -15,3 +15,6 @@ type instanceLock interface {
 	// release drops the lock and removes the lockfile at path if it is this daemon's.
 	release(path string)
 }
+
+// ErrAlreadyRunning is returned by New when another avd serves the same path.
+var ErrAlreadyRunning = errors.New("avd already running")

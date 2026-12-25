@@ -336,7 +336,7 @@ func New(path string) (*Server, error) {
 	lock, err := acquireInstanceLock(lockPath)
 	if err != nil {
 		if errors.Is(err, errInstanceLocked) {
-			return nil, fmt.Errorf("avd already running at %s", path)
+			return nil, fmt.Errorf("%w at %s", ErrAlreadyRunning, path)
 		}
 		return nil, fmt.Errorf("lock instance: %w", err)
 	}
@@ -346,7 +346,7 @@ func New(path string) (*Server, error) {
 	if c, derr := transport.Dial(path); derr == nil {
 		c.Close()
 		releaseLock(lock, lockPath)
-		return nil, fmt.Errorf("avd already running at %s", path)
+		return nil, fmt.Errorf("%w at %s", ErrAlreadyRunning, path)
 	}
 
 	ln, err := transport.Listen(path)

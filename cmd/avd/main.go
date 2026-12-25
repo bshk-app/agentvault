@@ -43,13 +43,54 @@ var version = "dev"
 // still its own.
 const orphanCheckEvery = 5 * time.Second
 
+// standbyCheckEvery is how often a waiting daemon looks whether the path is free.
+const standbyCheckEvery = 5 * time.Second
+
+// errReplaced ends the wait of a daemon whose own program file was replaced.
+var errReplaced = errors.New("the avd program was replaced by an upgrade; this one exits so that the new one starts")
+
+// listen starts the daemon on path. With wait, it waits while another avd serves the
+// path. A daemon that launchd started needs that: launchd starts a job that exits
+// again (KeepAlive), every 10 s and without end, and the other daemon (one that `av`
+// started) can serve for weeks. The wait ends with errReplaced when replaced reports
+// that an upgrade replaced this program: the old version must not take over the path.
+func listen(path string, wait bool, every time.Duration, replaced func() bool) (*daemon.Server, error) {
+	srv, err := daemon.New(path)
+	if !wait || !errors.Is(err, daemon.ErrAlreadyRunning) {
+		return srv, err
+	}
+	log.Printf("avd: another avd serves %s; waiting for it to stop", path)
+	for errors.Is(err, daemon.ErrAlreadyRunning) {
+		time.Sleep(every)
+		if replaced() {
+			return nil, errReplaced
+		}
+		srv, err = daemon.New(path)
+	}
+	return srv, err
+}
+
+// fileWatch returns a function that reports whether the file at path was replaced or
+// removed since this call.
+func fileWatch(path string) func() bool {
+	was, err := os.Stat(path)
+	if err != nil {
+		return func() bool { return false }
+	}
+	return func() bool {
+		now, err := os.Stat(path)
+		return err != nil || !os.SameFile(was, now)
+	}
+}
+
 func main() {
 	ensureToolPath()
 	path, err := transport.DefaultSocketPath()
 	if err != nil {
 		log.Fatalf("avd: socket path: %v", err)
 	}
-	srv, err := daemon.New(path)
+	exe, _ := os.Executable()
+	srv, err := listen(path, loginitem.StartedByLaunchd(), standbyCheckEvery, fileWatch(exe))
 	if err != nil {
 		log.Fatalf("avd: listen: %v", err)
 	}

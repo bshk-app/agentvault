@@ -1,6 +1,7 @@
 package loginitem
 
 import (
+	"os"
 	"strings"
 	"text/template"
 )
@@ -47,4 +48,11 @@ func renderLaunchAgentPlist(v launchAgentVars) (string, error) {
 		return "", err
 	}
 	return b.String(), nil
+}
+
+// StartedByLaunchd reports whether launchd started this process as the avd login item.
+// launchd puts the job's label into XPC_SERVICE_NAME; a daemon that `av` started has
+// another value there.
+func StartedByLaunchd() bool {
+	return os.Getenv("XPC_SERVICE_NAME") == labelAvd
 }

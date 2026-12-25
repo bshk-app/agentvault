@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -207,8 +208,9 @@ func TestMoveAuditLogLeavesOneLogWhenTheEarlierOneCannotBeRemoved(t *testing.T) 
 	}
 	t.Cleanup(func() { _ = os.Chmod(old, 0o700) })
 
-	if err := moveAuditLog(legacy, path); err == nil {
-		t.Fatal("moveAuditLog reported success although the earlier log is still there")
+	var pe *os.PathError
+	if err := moveAuditLog(legacy, path); !errors.As(err, &pe) || pe.Op != "remove" || pe.Path != legacy {
+		t.Fatalf("err = %v, want the failed removal of the earlier log", err)
 	}
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		t.Fatalf("a copy was left at the new place: %v", err)
