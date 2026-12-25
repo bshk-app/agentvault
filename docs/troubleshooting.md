@@ -40,6 +40,9 @@ The audit log (which secret was issued, when, to which profile; never a value) i
 `~/Library/Logs/agentvault/audit.jsonl` on macOS and `$XDG_STATE_HOME/agentvault/audit.jsonl`
 (default `~/.local/state/agentvault/`) on Linux. Up to 0.4.0 it was next to the socket, in
 a directory that cache cleaners clear; `avd` moves the earlier file on its first start.
+A file holds at most 10 MB. A full `audit.jsonl` becomes `audit.jsonl.1`, the earlier
+`.1` becomes `.2`, and so on up to `.5`; the oldest is deleted. At a usual rate (about
+40 KB a day) that is more than a year of history.
 
 If something clears the socket's directory (`~/Library/Caches/agentvault`) under a running
 `avd`, that daemon exits within seconds and the next `av` command starts a new one.

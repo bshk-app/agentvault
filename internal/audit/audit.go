@@ -6,6 +6,7 @@ package audit
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"sync"
 	"time"
@@ -37,29 +38,58 @@ type NopLogger struct{}
 // Log discards the event.
 func (NopLogger) Log(Event) {}
 
-// FileLogger appends events as JSONL to a single file. It is concurrency-safe (a
-// mutex serializes appends) and opens the file O_APPEND|O_CREATE|O_WRONLY at mode
-// 0600, so the log is append-only and never world-readable.
+// The log is kept in files of at most MaxFileBytes. A full file becomes path.1, the
+// earlier path.1 becomes path.2, and so on; the file that would become
+// path.(KeptFiles+1) is deleted. At the measured rate (about 40 KB a day, 100 KB on a
+// busy day) one file holds several months, and the whole set more than a year.
+const (
+	MaxFileBytes = 10 << 20
+	KeptFiles    = 5
+)
+
+// FileLogger appends audit events to a file, one JSON object per line, and rotates the
+// file by size. Safe for concurrent use. Two daemons can share a log: each one writes to
+// the file that is at path, also after the other one rotated it.
 type FileLogger struct {
-	mu  sync.Mutex
-	f   *os.File
-	now func() time.Time // injectable clock for deterministic tests
+	mu     sync.Mutex
+	f      *os.File
+	path   string
+	size   int64 // bytes in f
+	closed bool
+	max    int64
+	keep   int
+	now    func() time.Time            // injectable clock for deterministic tests
+	rename func(from, to string) error // os.Rename; tests make it fail
 }
 
 // NewFileLogger opens (or creates) the audit log at path in append mode, mode 0600.
-// The parent directory must already exist (the daemon creates the user dir alongside
-// the socket). It uses the wall clock; tests inject one via the now field.
 func NewFileLogger(path string) (*FileLogger, error) {
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	return &FileLogger{f: f, now: time.Now}, nil
+	return newFileLogger(path, MaxFileBytes, KeptFiles)
 }
 
-// Log appends ONE JSONL line for the event. If the event carries no Time, the
-// logger stamps it from its clock. A marshal/write error is dropped on purpose:
-// audit must never break the issuance path, and there is no value to leak.
+func newFileLogger(path string, max int64, keep int) (*FileLogger, error) {
+	l := &FileLogger{path: path, max: max, keep: keep, now: time.Now, rename: os.Rename}
+	if err := l.open(); err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+func (l *FileLogger) open() error {
+	f, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return err
+	}
+	l.f, l.size = f, st.Size()
+	return nil
+}
+
+// Log appends one event. A write error is dropped: auditing never blocks brokering.
 func (l *FileLogger) Log(e Event) {
 	if e.Time == "" {
 		e.Time = l.now().UTC().Format(time.RFC3339Nano)
@@ -71,12 +101,72 @@ func (l *FileLogger) Log(e Event) {
 	line = append(line, '\n')
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	_, _ = l.f.Write(line)
+	if l.closed {
+		return
+	}
+	if l.f != nil && !l.atPath() {
+		_ = l.f.Close() // another daemon rotated the log, or the file was removed
+		l.f = nil
+	}
+	if l.f != nil && l.size > 0 && l.size+int64(len(line)) > l.max {
+		l.rotate()
+	}
+	if l.f == nil && l.open() != nil {
+		return // no file to write to: this event is dropped, the next one tries again
+	}
+	n, _ := l.f.Write(line)
+	l.size += int64(n)
 }
 
-// Close closes the underlying file.
+// atPath reports whether the open file is the one that is at path now.
+func (l *FileLogger) atPath() bool {
+	open, err := l.f.Stat()
+	if err != nil {
+		return false
+	}
+	now, err := os.Stat(l.path)
+	return err == nil && os.SameFile(open, now)
+}
+
+// rotate makes the full file path.1; Log then opens an empty one. If the renames fail,
+// the log goes on in the file that is at path and the next event tries again. Caller
+// must hold l.mu.
+func (l *FileLogger) rotate() {
+	_ = l.f.Close() // before the rename: Windows does not rename an open file
+	l.f = nil
+	l.shift()
+}
+
+// shift makes path.1 free and renames path to it. The files path.1 … move up one number
+// only as far as the first free number, so a rotation that is tried again (the last
+// rename failed) drops nothing. With no free number the move replaces path.(keep): that
+// file is the one that is dropped. It stops at the first error.
+func (l *FileLogger) shift() {
+	numbered := func(n int) string { return fmt.Sprintf("%s.%d", l.path, n) }
+	top := l.keep
+	for n := 1; n < l.keep; n++ {
+		if _, err := os.Lstat(numbered(n)); os.IsNotExist(err) {
+			top = n
+			break
+		}
+	}
+	for n := top - 1; n >= 1; n-- {
+		if err := l.rename(numbered(n), numbered(n+1)); err != nil {
+			return
+		}
+	}
+	_ = l.rename(l.path, numbered(1))
+}
+
+// Close closes the file. Later events are dropped.
 func (l *FileLogger) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.f.Close()
+	l.closed = true
+	if l.f == nil {
+		return nil
+	}
+	err := l.f.Close()
+	l.f = nil
+	return err
 }
