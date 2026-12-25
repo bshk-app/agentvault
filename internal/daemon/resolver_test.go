@@ -325,3 +325,19 @@ func TestResolveDangerousInAClosedSession(t *testing.T) {
 		t.Fatalf("want ErrLocked, no values, no prompt; got err=%v vals=%+v prompts=%d", err, vals, prompts.n)
 	}
 }
+
+// The session ends while the dangerous-tier prompt is up, and the user then approves
+// the prompt. The backend must not be asked for a daemon that is locked.
+func TestResolveDangerousPromptApprovedAfterALockSkipsTheBackend(t *testing.T) {
+	t.Setenv("AV_TEST_AUTH", "allow")
+	sess := NewSession(15 * time.Minute)
+	reg := backend.NewRegistry()
+	reg.Register("mock", hookBE{during: func() { t.Error("the backend was asked after the session ended") }})
+	rv := NewResolver(reg, lockingPresence{sess: sess}, sess)
+	sess.Unlock(15 * time.Minute)
+
+	vals, err := rv.Resolve("danger", []byte(dangerousManifestYAML))
+	if !errors.Is(err, ErrLocked) || vals != nil {
+		t.Fatalf("want ErrLocked and no values, got err=%v vals=%+v", err, vals)
+	}
+}

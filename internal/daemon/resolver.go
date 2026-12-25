@@ -156,6 +156,11 @@ func (r *Resolver) Resolve(profile string, manifestBytes []byte) (map[string]str
 				r.audit.Log(audit.Event{Kind: "denied", Name: name, Tier: string(e.Tier), Profile: profile})
 				return nil, ErrDenied
 			}
+			// The prompt can stay up for a long time. If the session ended meanwhile,
+			// the backend is not asked.
+			if r.sess.Epoch() != epoch {
+				return nil, ErrLocked
+			}
 		default:
 			// manifest.validate() rejects unknown tiers, but guard anyway: a bad tier
 			// is a client fault, reported by name only (never a value).
