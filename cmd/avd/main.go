@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"filippo.io/age"
 
@@ -37,6 +38,10 @@ import (
 // to "dev" for plain `go build`. The `version` RPC reports it so `av version` can flag
 // an av/avd mismatch (a stale daemon after an upgrade).
 var version = "dev"
+
+// orphanCheckEvery is how often the daemon checks that its socket and lockfile are
+// still its own.
+const orphanCheckEvery = 5 * time.Second
 
 func main() {
 	ensureToolPath()
@@ -119,8 +124,8 @@ func main() {
 	stopAutoLock := daemon.StartAutoLock(sess)
 
 	// teardown is the SINGLE orderly-shutdown path (SSOT): it removes the auto-lock
-	// observers, closes the listener + releases the single-instance lock, flushes the
-	// audit fd, and removes the socket. BOTH the signal path (SIGINT/SIGTERM) and the
+	// observers, closes the listener (which removes the socket) + releases the
+	// single-instance lock, and flushes the audit fd. BOTH the signal path (SIGINT/SIGTERM) and the
 	// `shutdown` RPC run THIS exact sequence, so they can never drift. sync.Once makes
 	// it safe to call once even if a signal and an RPC race: the second caller is a
 	// no-op (srv.Close already guards its lock, but Once guards the whole sequence).
@@ -132,7 +137,6 @@ func main() {
 			if c, ok := auditLog.(io.Closer); ok {
 				c.Close() // flush/close the audit fd (NopLogger is not a Closer)
 			}
-			os.Remove(path)
 		})
 	}
 
@@ -141,6 +145,16 @@ func main() {
 	// The daemon already returned "ok" to the client before this fires (respond-then-exit
 	// in dispatch), so os.Exit(0) here is the orderly end of a successful shutdown.
 	srv.SetShutdown(func() { teardown(); os.Exit(0) })
+
+	// A daemon whose socket or lockfile was removed under it can be reached by nobody,
+	// and a new daemon starts beside it. It exits, and its teardown leaves the files of
+	// that new daemon alone.
+	stopWatch := srv.WatchFiles(orphanCheckEvery, func() {
+		log.Printf("avd: the socket or lockfile at %s was removed or replaced; exiting so that a new daemon can serve", path)
+		teardown()
+		os.Exit(0)
+	})
+	defer stopWatch()
 
 	go srv.Serve()
 
@@ -169,18 +183,98 @@ func selectPresence() daemon.Presence {
 	return p
 }
 
-// openAuditLog opens the append-only audit log next to the socket (audit.jsonl in the
-// same user dir, which daemon.New already created 0700). On any open error it logs the
-// reason (no key material) and returns a NopLogger so the daemon still runs — audit is
+// auditLogPath returns where the audit log lives, and where earlier versions kept it
+// (next to the socket). The default socket directory is cleared by cache cleaners on
+// macOS and at every reboot on Linux, so the log of a default daemon lives in the state
+// directory. A daemon on its own socket (AV_SOCKET_PATH: a test, a second instance)
+// keeps its log next to that socket and never writes to the user's log. So does a
+// daemon whose state directory is unknown (no home directory: a relative path).
+func auditLogPath(socketPath string, ownSocket bool, stateDir string) (path, legacy string) {
+	legacy = filepath.Join(filepath.Dir(socketPath), "audit.jsonl")
+	if ownSocket || !filepath.IsAbs(stateDir) {
+		return legacy, legacy
+	}
+	return filepath.Join(stateDir, "audit.jsonl"), legacy
+}
+
+// moveAuditLog moves the log of an earlier version to its new place, once. It copies:
+// the two places can be on different filesystems (a tmpfs runtime directory on Linux).
+// The copy goes to a temporary file and gets its name only when it is complete, so a
+// daemon that is killed in the middle leaves no half log. A log that exists at the new
+// place is never replaced, and on an error the earlier file stays where it is.
+func moveAuditLog(legacy, path string) error {
+	if legacy == path {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return nil
+	}
+	src, err := os.Open(legacy)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	tmp := path + ".moving"
+	dst, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	if _, err = io.Copy(dst, src); err == nil {
+		err = dst.Sync()
+	}
+	if cerr := dst.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Link(tmp, path); err != nil { // a link never replaces a file
+		if os.IsExist(err) {
+			return nil
+		}
+		return err
+	}
+	return os.Remove(legacy)
+}
+
+// openAuditLogAt opens the audit log at path. It stays at legacy, where it worked
+// before, when the earlier log cannot be moved or when path cannot be used (a state
+// directory that is not writable, a full disk).
+func openAuditLogAt(path, legacy string) (l *audit.FileLogger, used string, err error) {
+	if merr := moveAuditLog(legacy, path); merr != nil {
+		log.Printf("avd: the earlier audit log stays at %s: %v", legacy, merr)
+		if l, err = audit.NewFileLogger(legacy); err == nil {
+			return l, legacy, nil
+		}
+	}
+	if l, err = audit.NewFileLogger(path); err == nil || path == legacy {
+		return l, path, err
+	}
+	l, lerr := audit.NewFileLogger(legacy)
+	if lerr != nil {
+		return nil, "", err
+	}
+	return l, legacy, nil
+}
+
+// openAuditLog opens the append-only audit log. On any open error it logs the reason
+// (no key material) and returns a NopLogger so the daemon still runs — audit is
 // defense-in-depth, never a blocker for brokering.
 func openAuditLog(socketPath string) audit.Logger {
-	auditPath := filepath.Join(filepath.Dir(socketPath), "audit.jsonl")
-	l, err := audit.NewFileLogger(auditPath)
+	path, legacy := auditLogPath(socketPath, os.Getenv(transport.SocketPathEnv) != "", config.DefaultStateDir())
+	l, used, err := openAuditLogAt(path, legacy)
 	if err != nil {
 		log.Printf("avd: audit log disabled: %v", err)
 		return audit.NopLogger{}
 	}
-	log.Printf("avd: audit log enabled")
+	log.Printf("avd: audit log at %s", used)
 	return l
 }
 

@@ -25,3 +25,17 @@ func DefaultConfigDir() string {
 func DefaultVaultPath() string             { return filepath.Join(DefaultConfigDir(), "vault.age") }
 func DefaultEnclaveIdentityPath() string   { return filepath.Join(DefaultConfigDir(), "identity.enc") }
 func DefaultPlaintextIdentityPath() string { return filepath.Join(DefaultConfigDir(), "identity.txt") }
+
+// DefaultStateDir is %LOCALAPPDATA%\AgentVault: the directory of the daemon's endpoint,
+// which Windows does not clear.
+func DefaultStateDir() string {
+	if x := os.Getenv("LOCALAPPDATA"); x != "" {
+		return filepath.Join(x, "AgentVault")
+	}
+	c, err := os.UserCacheDir()
+	if err == nil {
+		return filepath.Join(c, "AgentVault")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "AppData", "Local", "AgentVault")
+}

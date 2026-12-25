@@ -36,6 +36,14 @@ If it still won't start, check the logs:
 tail -f ~/Library/Logs/agentvault/avd.err.log
 ```
 
+The audit log (which secret was issued, when, to which profile; never a value) is
+`~/Library/Logs/agentvault/audit.jsonl` on macOS and `$XDG_STATE_HOME/agentvault/audit.jsonl`
+(default `~/.local/state/agentvault/`) on Linux. Up to 0.4.0 it was next to the socket, in
+a directory that cache cleaners clear; `avd` moves the earlier file on its first start.
+
+If something clears the socket's directory (`~/Library/Caches/agentvault`) under a running
+`avd`, that daemon exits within seconds and the next `av` command starts a new one.
+
 `avd` must run in your **GUI session** (that is what makes Touch ID presentable); the
 login item registered by `av setup` / `av service on` runs it there. See
 [running avd at login](launchagent.md).

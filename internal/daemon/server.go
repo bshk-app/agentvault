@@ -43,6 +43,9 @@ type Server struct {
 	ln       net.Listener
 	lock     instanceLock // exclusive process-wide lock held for the daemon's lifetime (I-1)
 	lockPath string
+	sockPath string      // the socket path; sock is the file it named when this daemon began to listen
+	sock     os.FileInfo // nil where the endpoint is not a file (Windows named pipe)
+	closing  sync.Once
 	// checkPeer gates every connection on a peer-credential check. It defaults to
 	// transport.CheckPeer in New; it is an injectable seam so the reject-and-close
 	// security path is testable (a foreign UID can't be forged locally).
@@ -351,14 +354,55 @@ func New(path string) (*Server, error) {
 		releaseLock(lock, lockPath)
 		return nil, err
 	}
-	return &Server{ln: ln, lock: lock, lockPath: lockPath, checkPeer: transport.CheckPeer, audit: audit.NopLogger{}, idleTimeout: connIdleTimeout}, nil
+	var sock os.FileInfo
+	if _, ok := ln.(*net.UnixListener); ok { // elsewhere the endpoint is not a file (Windows named pipe)
+		sock, _ = os.Stat(path)
+	}
+	return &Server{ln: ln, lock: lock, lockPath: lockPath, sockPath: path, sock: sock, checkPeer: transport.CheckPeer, audit: audit.NopLogger{}, idleTimeout: connIdleTimeout}, nil
 }
 
-// releaseLock drops the flock, closes the fd, and best-effort removes the
-// lockfile. Removal is best-effort: a racing New may have re-created it.
-func releaseLock(lock instanceLock, lockPath string) {
-	_ = lock.Close()
-	_ = os.Remove(lockPath)
+// releaseLock drops the single-instance lock and removes the lockfile if it is still
+// this daemon's.
+func releaseLock(lock instanceLock, lockPath string) { lock.release(lockPath) }
+
+// OwnsFiles reports whether the socket and lock paths still name this daemon's files.
+// Something that clears the directory under a running daemon (a cache cleaner: the
+// default directory is the user's cache directory) leaves a daemon nobody can reach.
+func (s *Server) OwnsFiles() bool {
+	return s.ownsSocket() && (s.lock == nil || s.lock.owns(s.lockPath))
+}
+
+// ownsSocket reports whether the socket path still names the socket this daemon made.
+// It is always true where the endpoint is not a file.
+func (s *Server) ownsSocket() bool {
+	if s.sock == nil {
+		return true
+	}
+	disk, err := os.Stat(s.sockPath)
+	return err == nil && os.SameFile(s.sock, disk)
+}
+
+// WatchFiles calls orphaned, once, when the daemon no longer owns its files. The
+// returned stop ends the watch.
+func (s *Server) WatchFiles(every time.Duration, orphaned func()) (stop func()) {
+	done := make(chan struct{})
+	go func() {
+		t := time.NewTicker(every)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				if !s.OwnsFiles() {
+					orphaned()
+					return
+				}
+			}
+		}
+	}()
+	var once sync.Once
+	return func() { once.Do(func() { close(done) }) }
 }
 
 // Serve accepts connections until the listener is closed, handling each in a
@@ -761,13 +805,20 @@ func (s *Server) detectScrub(masked []byte) []byte {
 }
 
 // Close stops accepting connections and releases the single-instance lock
-// (flock + lockfile). A closed listener is not an error.
+// (flock + lockfile). It removes the socket and the lockfile only while their paths
+// still name this daemon's files: a daemon whose files were replaced must not remove
+// those of the daemon that serves now. A closed listener is not an error.
 func (s *Server) Close() error {
-	err := s.ln.Close()
-	if s.lock != nil {
-		releaseLock(s.lock, s.lockPath)
-		s.lock = nil
-	}
+	var err error
+	s.closing.Do(func() {
+		if ul, ok := s.ln.(*net.UnixListener); ok && !s.ownsSocket() {
+			ul.SetUnlinkOnClose(false)
+		}
+		err = s.ln.Close() // removes its own socket file
+		if s.lock != nil {
+			releaseLock(s.lock, s.lockPath)
+		}
+	})
 	if errors.Is(err, net.ErrClosed) {
 		return nil
 	}

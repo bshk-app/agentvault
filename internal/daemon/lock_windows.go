@@ -39,7 +39,12 @@ func acquireInstanceLock(path string) (instanceLock, error) {
 	return l, nil
 }
 
-func (l windowsInstanceLock) Close() error {
+// owns is always true: Windows does not let anybody delete a file that is open.
+func (l windowsInstanceLock) owns(string) bool { return true }
+
+// release closes the lockfile first: Windows removes a file only when nobody has it open.
+func (l windowsInstanceLock) release(path string) {
 	_ = windows.UnlockFileEx(windows.Handle(l.f.Fd()), 0, 1, 0, &l.ov)
-	return l.f.Close()
+	_ = l.f.Close()
+	_ = os.Remove(path)
 }
