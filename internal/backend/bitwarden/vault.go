@@ -296,7 +296,11 @@ func (v *vault) find(target string) (*vaultItem, error) {
 	if !v.userValue("ciphers_ciphers", &items) {
 		return nil, fmt.Errorf("Bitwarden Desktop holds no synced vault for %s: open the Bitwarden app and let it sync", v.account)
 	}
-	if it, ok := items[target]; ok && it != nil {
+	id := target
+	if itemID.MatchString(target) {
+		id = strings.ToLower(target) // Bitwarden writes ids in lower case
+	}
+	if it, ok := items[id]; ok && it != nil {
 		if it.DeletedDate != nil {
 			return nil, fmt.Errorf("%w in the vault of %s (the item is in the trash)", backend.ErrNotFound, v.account)
 		}

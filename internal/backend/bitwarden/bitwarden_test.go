@@ -223,12 +223,19 @@ func (m *memKeys) Put(session uint64, key []byte) bool {
 	return true
 }
 
-func (m *memKeys) Drop(session uint64) {
+func (m *memKeys) Drop(session uint64, key []byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if session != 0 && session == m.session {
+	if session != 0 && session == m.session && bytes.Equal(m.key, key) {
 		m.key = nil
 	}
+}
+
+// forget is the test's own reset of the kept key.
+func (m *memKeys) forget() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.key = nil
 }
 
 // lock is `av lock`: the session closes and its keys are destroyed.
@@ -486,7 +493,7 @@ func TestDesktopReadsTheVaultAgainAfterAPrompt(t *testing.T) {
 	}
 
 	// The account changed in Desktop during the prompt: the key is for the old account.
-	keys.Drop(1)
+	keys.forget()
 	loads = 0
 	switched := maps.Clone(before)
 	switched["global_account_activeAccountId"] = json.RawMessage(`"another-account"`)
@@ -572,6 +579,36 @@ func TestDesktopStaleRequestDoesNotDropTheNewSessionsKey(t *testing.T) {
 	}
 	if !keys.held() {
 		t.Fatal("the stale request dropped the key of the new session")
+	}
+}
+
+// Two resolves hold copies of a key that no longer opens the vault. The first fails and
+// drops it, and a third resolve gets the right key from Desktop. When the second fails
+// with its old copy, it must not drop the right key: the next resolve would prompt again.
+func TestDesktopFailureWithAnOldKeyKeepsTheKeyThatReplacedIt(t *testing.T) {
+	b, keys, unlocks := desktopBackend(t)
+	st, userKey := testState(t)
+	keys.Put(1, keyEntry(testUser, bytes.Repeat([]byte{9}, 64))) // the old key
+	loads := 0
+	b.load = func() (desktopState, error) {
+		loads++
+		if loads == 2 { // this resolve holds its copy of the old key; another resolve replaces it now
+			keys.forget()
+			keys.Put(1, keyEntry(testUser, userKey))
+		}
+		return st, nil
+	}
+	b.unlock = func(string) ([]byte, error) { unlocks.Add(1); return bytes.Clone(userKey), nil }
+
+	if _, err := b.Resolve("password/id-personal"); !errors.Is(err, errIntegrity) {
+		t.Fatalf("err = %v, want errIntegrity for the resolve with the old key", err)
+	}
+	if !keys.held() {
+		t.Fatal("the failure with the old key dropped the key that replaced it")
+	}
+	got, err := b.Resolve("password/id-personal")
+	if err != nil || got.Value != "p@ss/word" || unlocks.Load() != 0 {
+		t.Fatalf("Resolve = %q, %v with %d prompts, want the value with no prompt", got.Value, err, unlocks.Load())
 	}
 }
 

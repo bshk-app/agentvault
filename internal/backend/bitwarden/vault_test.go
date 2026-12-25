@@ -26,6 +26,9 @@ const (
 	testOrg   = "org-1"
 )
 
+// liveID is the id of an item in the vault, as Bitwarden writes it.
+const liveID = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+
 // goneID is the id of an item that is no longer in the vault.
 const goneID = "0f8fad5b-d9cb-469f-a165-70867728950e"
 
@@ -97,6 +100,7 @@ func testState(t *testing.T) (desktopState, []byte) {
 		"id-dup-1":   map[string]any{"id": "id-dup-1", "name": enc(t, userKey, "Staging DB"), "login": login{"password": enc(t, userKey, "one")}},
 		"id-dup-2":   map[string]any{"id": "id-dup-2", "name": enc(t, userKey, "staging db replica"), "login": login{"password": enc(t, userKey, "two")}},
 		"id-newtype": map[string]any{"id": "id-newtype", "name": "7.AAAA", "login": login{"password": "7.AAAA"}},
+		liveID:       map[string]any{"id": liveID, "name": enc(t, userKey, "By UUID"), "login": login{"password": enc(t, userKey, "by-uuid")}},
 		// Its name holds an id that no item has (the item was deleted for good).
 		"id-decoy2": map[string]any{"id": "id-decoy2", "name": enc(t, userKey, "was "+goneID), "login": login{"password": enc(t, userKey, "decoy2")}},
 		// Its name holds the id of the trashed item: an id lookup must not become a name search.
@@ -147,6 +151,8 @@ func TestVaultReadsFields(t *testing.T) {
 		{"id-org", "password", "org-secret"},       // organization key, then the item's own key
 		{"Deploy", "username", "deploy"},
 		{"id-hidden", "username", "viewer"},
+		{liveID, "password", "by-uuid"},
+		{strings.ToUpper(liveID), "password", "by-uuid"}, // the same id, typed in upper case
 	} {
 		it, err := v.find(tc.target)
 		if err != nil {

@@ -78,11 +78,15 @@ func TestKeySlotEndsWithTheSession(t *testing.T) {
 	}
 
 	slot.Put(third, want)
-	slot.Drop(second) // a request left over from an earlier session
+	slot.Drop(second, want) // a request left over from an earlier session
 	if key, _ := slot.Get(); key == nil {
 		t.Fatal("Drop for a previous session dropped the key of the open one")
 	}
-	slot.Drop(third)
+	slot.Drop(third, []byte("the key that was kept before")) // a request that failed with an older key
+	if key, _ := slot.Get(); key == nil {
+		t.Fatal("Drop of an older key dropped the key that replaced it")
+	}
+	slot.Drop(third, want)
 	if key, _ := slot.Get(); key != nil {
 		t.Fatal("Drop left the key")
 	}

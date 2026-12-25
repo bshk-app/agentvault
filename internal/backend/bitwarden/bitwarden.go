@@ -39,8 +39,8 @@ type KeyStore interface {
 	// Put keeps a copy of key if session is still avd's open session. Otherwise it keeps
 	// nothing and reports false.
 	Put(session uint64, key []byte) bool
-	// Drop forgets the kept key if session is still avd's open session.
-	Drop(session uint64)
+	// Drop forgets the kept key if it is still key and session is still avd's open session.
+	Drop(session uint64, key []byte)
 }
 
 var errSessionClosed = errors.New("avd is locked: run `av unlock`, then retry")
@@ -144,7 +144,7 @@ func (b *Backend) resolveDesktop(st desktopState, object, target string) (string
 		return "", err
 	}
 	if now, _, err := st.activeAccount(); err != nil || now != userID {
-		b.keys.Drop(session)
+		b.dropKey(session, userID, key)
 		return "", errors.New("the Bitwarden app switched accounts during the unlock: try again")
 	}
 	v := &vault{st: st, userID: userID, account: email, userKey: key}
@@ -157,9 +157,23 @@ func (b *Backend) resolveDesktop(st desktopState, object, target string) (string
 		}
 	}
 	if errors.Is(err, errIntegrity) {
-		b.keys.Drop(session) // the kept key no longer opens this vault: ask Desktop again next time
+		b.dropKey(session, userID, key) // it no longer opens this vault: ask Desktop again next time
 	}
 	return "", err
+}
+
+// keyEntry is what the key store keeps: "<userID>\x00<key>", so that a key of another
+// account is not reused.
+func keyEntry(userID string, key []byte) []byte {
+	return append([]byte(userID+"\x00"), key...)
+}
+
+// dropKey forgets key if it is still the kept one. A resolve that failed with an old
+// key must not drop the key that another resolve got from Desktop since.
+func (b *Backend) dropKey(session uint64, userID string, key []byte) {
+	entry := keyEntry(userID, key)
+	defer clear(entry)
+	b.keys.Drop(session, entry)
 }
 
 // userKey returns a copy of the account's user key and the number of avd's session it
@@ -177,8 +191,7 @@ func (b *Backend) userKey(userID string) (key []byte, session uint64, err error)
 	b.opMu.Lock()
 	defer b.opMu.Unlock()
 
-	// The kept value is "<userID>\x00<key>": a key of another account is not reused.
-	prefix := []byte(userID + "\x00")
+	prefix := keyEntry(userID, nil)
 	kept, session = b.keys.Get()
 	if session != began {
 		clear(kept)
@@ -193,7 +206,7 @@ func (b *Backend) userKey(userID string) (key []byte, session uint64, err error)
 	if err != nil {
 		return nil, session, err
 	}
-	entry := append(prefix, key...)
+	entry := keyEntry(userID, key)
 	defer clear(entry)
 	// The key belongs to the session the unlock began in: if avd locked during the
 	// Touch ID prompt, it is thrown away, also when a new session is open by now.

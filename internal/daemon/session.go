@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"crypto/subtle"
 	"strings"
 	"sync"
 	"time"
@@ -169,12 +170,16 @@ func (k *KeySlot) Put(epoch uint64, key []byte) bool {
 	return true
 }
 
-// Drop zeroizes the kept key if the session numbered epoch is still the open one: a
-// request left over from an earlier session cannot drop the key of the current one.
-func (k *KeySlot) Drop(epoch uint64) {
+// Drop zeroizes the kept key if it is still key and the session numbered epoch is still
+// the open one. A request that failed with an old key so cannot drop the key that
+// replaced it, in this session or a later one.
+func (k *KeySlot) Drop(epoch uint64, key []byte) {
 	k.s.mu.Lock()
 	defer k.s.mu.Unlock()
-	if epoch != 0 && k.s.epochLocked() == epoch {
+	if epoch == 0 || k.s.epochLocked() != epoch {
+		return
+	}
+	if lv := k.s.kept[k.name]; lv != nil && subtle.ConstantTimeCompare([]byte(lv.String()), key) == 1 {
 		k.dropLocked()
 	}
 }
