@@ -48,8 +48,9 @@ const (
 )
 
 // FileLogger appends audit events to a file, one JSON object per line, and rotates the
-// file by size. Safe for concurrent use. Two daemons can share a log: each one writes to
-// the file that is at path, also after the other one rotated it.
+// file by size. Safe for concurrent use. Each event goes to the file that is at path and
+// counts that file's size, so two daemons that share a log keep its limit. They do not
+// lock the log: two rotations at the same instant are not made safe against each other.
 type FileLogger struct {
 	mu     sync.Mutex
 	f      *os.File
@@ -104,26 +105,32 @@ func (l *FileLogger) Log(e Event) {
 	if l.closed {
 		return
 	}
+	// No file to write to (open fails): this event is dropped, the next one tries again.
 	if l.f != nil && !l.atPath() {
 		_ = l.f.Close() // another daemon rotated the log, or the file was removed
 		l.f = nil
 	}
-	if l.f != nil && l.size > 0 && l.size+int64(len(line)) > l.max {
-		l.rotate()
-	}
 	if l.f == nil && l.open() != nil {
-		return // no file to write to: this event is dropped, the next one tries again
+		return
+	}
+	if l.size > 0 && l.size+int64(len(line)) > l.max {
+		l.rotate()
+		if l.open() != nil {
+			return
+		}
 	}
 	n, _ := l.f.Write(line)
 	l.size += int64(n)
 }
 
-// atPath reports whether the open file is the one that is at path now.
+// atPath reports whether the open file is the one that is at path now. It also reads
+// the size of the file: another daemon can write to the same log.
 func (l *FileLogger) atPath() bool {
 	open, err := l.f.Stat()
 	if err != nil {
 		return false
 	}
+	l.size = open.Size()
 	now, err := os.Stat(l.path)
 	return err == nil && os.SameFile(open, now)
 }

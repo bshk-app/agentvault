@@ -313,3 +313,50 @@ func TestLogFollowsTheFileAtThePath(t *testing.T) {
 		t.Fatalf("log after the file was removed = %v, want only n0003", got)
 	}
 }
+
+// Two daemons write the same log in turn. Each one counts what the other wrote: no file
+// is larger than the limit, and every event is kept once, in order.
+func TestTwoLoggersOnOneLogKeepTheLimit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not rename a file that another logger has open")
+	}
+	const max, keep, total = 400, 5, 30 // 30 events fit in the six files
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	a, err := newFileLogger(path, max, keep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := newFileLogger(path, max, keep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < total; i += 2 {
+		logN(a, i, i+1)
+		logN(b, i+1, i+2)
+	}
+	a.Close()
+	b.Close()
+
+	var all []string
+	for n := keep; n >= 0; n-- {
+		file := path
+		if n > 0 {
+			file = fmt.Sprintf("%s.%d", path, n)
+		}
+		if st, err := os.Stat(file); err == nil && st.Size() > max {
+			t.Fatalf("%s has %d bytes, more than the limit of %d", filepath.Base(file), st.Size(), max)
+		}
+		all = append(all, names(t, file)...)
+	}
+	if names(t, path+".3") == nil {
+		t.Fatal("the log rotated fewer than three times: the test does not cover rotation by two loggers")
+	}
+	if len(all) != total {
+		t.Fatalf("%d events are kept, want all %d", len(all), total)
+	}
+	for i, name := range all {
+		if want := fmt.Sprintf("n%04d", i); name != want {
+			t.Fatalf("event %d is %s, want %s", i, name, want)
+		}
+	}
+}
