@@ -66,7 +66,7 @@ func (s *Server) sopsStore(id uint64) (*sopsplugin.Store, *ipc.Response) {
 // costs ONE presence check for the whole build, not one per foreign file. And a locked
 // NoPrompt caller gets CodeLocked rather than "not yours", which is the honest answer: a
 // locked daemon genuinely does not know whose file it is.
-func (s *Server) sopsUnwrap(req ipc.Request) ipc.Response {
+func (s *Server) sopsUnwrap(req ipc.Request, who string) ipc.Response {
 	var p ipc.SopsUnwrapParams
 	if err := json.Unmarshal(req.Params, &p); err != nil {
 		return errResp(req.ID, ipc.CodeBadRequest, err.Error())
@@ -88,7 +88,7 @@ func (s *Server) sopsUnwrap(req ipc.Request) ipc.Response {
 	if rejection != nil {
 		return *rejection
 	}
-	if rejection := s.sopsEnsureUnlocked(req.ID, "unwrap", p.NoPrompt); rejection != nil {
+	if rejection := s.sopsEnsureUnlocked(req.ID, "unwrap", p.NoPrompt, who); rejection != nil {
 		return *rejection
 	}
 	id, err := store.FindByRecipient(r)
@@ -97,7 +97,7 @@ func (s *Server) sopsUnwrap(req ipc.Request) ipc.Response {
 	}
 	// SECURITY: the prompt names the identity, never its key.
 	if rejection := s.sopsTierGate(req.ID, "unwrap", "sops_unwrap",
-		fmt.Sprintf("Decrypt a SOPS file with %q", id.Name), id, p.NoPrompt); rejection != nil {
+		fmt.Sprintf("decrypt a SOPS file with %s", promptName(id.Name)), id, p.NoPrompt, who); rejection != nil {
 		return *rejection
 	}
 
@@ -228,8 +228,8 @@ func sopsLockedMsg(op string) string {
 // It defers to the shared gate for the decision and the CodeDenied case (a refused Touch
 // ID is the same event on every RPC) and rewrites only the CodeLocked message, naming op
 // (see sopsLockedMsg).
-func (s *Server) sopsEnsureUnlocked(reqID uint64, op string, noPrompt bool) *ipc.Response {
-	rejection := s.ensureUnlockedResp(reqID, noPrompt)
+func (s *Server) sopsEnsureUnlocked(reqID uint64, op string, noPrompt bool, who string) *ipc.Response {
+	rejection := s.ensureUnlockedResp(reqID, noPrompt, who)
 	if rejection == nil || rejection.Error == nil || rejection.Error.Code != ipc.CodeLocked {
 		return rejection
 	}
@@ -266,7 +266,7 @@ func (s *Server) sopsEnsureUnlocked(reqID uint64, op string, noPrompt bool) *ipc
 // is the sentence the biometric dialog shows. prompt must say what is about to happen — on
 // the destroy paths it is the last thing standing between a user and a key nobody can bring
 // back. SECURITY: every call site builds it from id.Name and never from id.
-func (s *Server) sopsTierGate(reqID uint64, op, kind, prompt string, id sopsplugin.Identity, noPrompt bool) *ipc.Response {
+func (s *Server) sopsTierGate(reqID uint64, op, kind, prompt string, id sopsplugin.Identity, noPrompt bool, who string) *ipc.Response {
 	if id.Tier != sopsplugin.TierDangerous {
 		return nil
 	}
@@ -294,7 +294,7 @@ func (s *Server) sopsTierGate(reqID uint64, op, kind, prompt string, id sopsplug
 		r := errResp(reqID, ipc.CodeInternal, "presence not configured")
 		return &r
 	}
-	if err := s.presence.Prompt(prompt); err != nil {
+	if err := s.presence.Prompt(promptReason(prompt, who)); err != nil {
 		// Kind "denied" is the resolver's vocabulary for a refused dangerous touch; one
 		// grep collects every denial in the log regardless of which RPC asked. Detail names
 		// the operation that was refused, in the subcommand's vocabulary, so a denial on a

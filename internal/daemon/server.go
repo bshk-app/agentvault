@@ -207,7 +207,7 @@ func (s *Server) SetResolver(r *Resolver) {
 // precise hint before the write's unlock gate. Dangerous-tier fresh-presence inside the
 // resolver is untouched: this only opens the SESSION; per-secret dangerous prompts still
 // fire in Resolve.
-func (s *Server) ensureUnlocked(noPrompt bool) error {
+func (s *Server) ensureUnlocked(noPrompt bool, who string) error {
 	if s.session == nil {
 		return ErrLocked
 	}
@@ -215,7 +215,7 @@ func (s *Server) ensureUnlocked(noPrompt bool) error {
 		return nil
 	}
 	if !noPrompt && s.session.HasUnwrapper() {
-		return s.session.unlockWithUnwrapper(DefaultTTL) // one Touch ID opens the session
+		return s.session.unlockWithUnwrapper(DefaultTTL, unlockReason(who)) // one Touch ID opens the session
 	}
 	return ErrLocked
 }
@@ -223,8 +223,8 @@ func (s *Server) ensureUnlocked(noPrompt bool) error {
 // ensureUnlockedResp runs ensureUnlocked and, on failure, maps the error to a ready-to-send
 // error Response (ErrLocked->CodeLocked, ErrDenied->CodeDenied, like the resolve path) so
 // the three handlers gate uniformly. It returns nil when the session is (now) open.
-func (s *Server) ensureUnlockedResp(id uint64, noPrompt bool) *ipc.Response {
-	err := s.ensureUnlocked(noPrompt)
+func (s *Server) ensureUnlockedResp(id uint64, noPrompt bool, who string) *ipc.Response {
+	err := s.ensureUnlocked(noPrompt, who)
 	if err == nil {
 		return nil
 	}
@@ -256,6 +256,28 @@ type connState struct {
 	sr      *redact.StreamRedactor
 	buf     *bytes.Buffer
 	pending []byte
+
+	pid   int    // the process on the other end; 0 when not known
+	who   string // describeRequester(pid), filled by asker
+	asked bool
+}
+
+// asker describes the process on this connection for an approval prompt. It reads the
+// process table once per connection, and only for a request that can prompt.
+func (cs *connState) asker() string {
+	if !cs.asked {
+		cs.asked = true
+		if cs.pid > 0 {
+			home, _ := os.UserHomeDir()
+			cs.who = describeRequester(cs.pid, home, lookupProc)
+		}
+	}
+	return cs.who
+}
+
+// unlockReason is the text of the prompt that opens the session.
+func unlockReason(who string) string {
+	return promptReason(fmt.Sprintf("unlock the vault for %d minutes", int(DefaultTTL.Minutes())), who)
 }
 
 // emitScrub pops up to maxScrubReplyBytes from the FRONT of cs.pending and returns a
@@ -430,7 +452,7 @@ func (s *Server) handle(c net.Conn) {
 	}
 	dec := ipc.NewDecoder(c)
 	enc := ipc.NewEncoder(c)
-	cs := &connState{} // per-connection scrub state; fresh per connection
+	cs := &connState{pid: transport.PeerPID(c)} // per-connection state; fresh per connection
 	for {
 		// Reset the idle deadline per request: a stalled/silent peer is reaped after
 		// idleTimeout, but an active stream (each request bumps the deadline) is not.
@@ -502,10 +524,10 @@ func (s *Server) dispatch(cs *connState, req ipc.Request) ipc.Response {
 		}
 		// Open the session on demand (one Touch ID) unless the caller opted out via
 		// NoPrompt — see ensureUnlocked. A locked agent run thus gets CodeLocked (exit 69).
-		if rejection := s.ensureUnlockedResp(req.ID, p.NoPrompt); rejection != nil {
+		if rejection := s.ensureUnlockedResp(req.ID, p.NoPrompt, cs.asker()); rejection != nil {
 			return *rejection
 		}
-		vals, err := s.resolver.Resolve(p.Profile, p.Manifest)
+		vals, err := s.resolver.ResolveFor(cs.asker(), p.Profile, p.Manifest)
 		if err != nil {
 			code := ipc.CodeInternal
 			switch {
@@ -537,7 +559,7 @@ func (s *Server) dispatch(cs *connState, req ipc.Request) ipc.Response {
 			// unlock. A failed/denied unwrap leaves the session locked (Task 3 ordering).
 			// Dangerous-tier resolve still uses s.presence for fresh per-access prompts —
 			// the resolver is untouched; only this unlock branch swaps to unwrap.
-			if err := s.session.unlockWithUnwrapper(DefaultTTL); err != nil {
+			if err := s.session.unlockWithUnwrapper(DefaultTTL, unlockReason(cs.asker())); err != nil {
 				code := ipc.CodeLocked
 				if errors.Is(err, ErrDenied) {
 					code = ipc.CodeDenied
@@ -552,7 +574,7 @@ func (s *Server) dispatch(cs *connState, req ipc.Request) ipc.Response {
 			return errResp(req.ID, ipc.CodeInternal, "presence not configured")
 		}
 		if err := s.session.shareUnlock(unlockByPresence, func() error {
-			if err := s.presence.Prompt("Unlock AgentVault"); err != nil {
+			if err := s.presence.Prompt(unlockReason(cs.asker())); err != nil {
 				return err
 			}
 			s.session.Unlock(DefaultTTL)
@@ -594,7 +616,7 @@ func (s *Server) dispatch(cs *connState, req ipc.Request) ipc.Response {
 		if rejection != nil {
 			return *rejection
 		}
-		if rejection := s.ensureUnlockedResp(req.ID, p.NoPrompt); rejection != nil {
+		if rejection := s.ensureUnlockedResp(req.ID, p.NoPrompt, cs.asker()); rejection != nil {
 			return *rejection
 		}
 		// SECURITY: p.Value is the secret; it flows ONLY into the backend's Add. It is
@@ -621,7 +643,7 @@ func (s *Server) dispatch(cs *connState, req ipc.Request) ipc.Response {
 		if rejection != nil {
 			return *rejection
 		}
-		if rejection := s.ensureUnlockedResp(req.ID, p.NoPrompt); rejection != nil {
+		if rejection := s.ensureUnlockedResp(req.ID, p.NoPrompt, cs.asker()); rejection != nil {
 			return *rejection
 		}
 		if err := w.Remove(p.Locator); err != nil {
@@ -634,7 +656,7 @@ func (s *Server) dispatch(cs *connState, req ipc.Request) ipc.Response {
 		// Serves age-plugin-av: unwrap ONE file's key with a stored SOPS identity, so the
 		// SOPS private key never leaves this process. The body lives in sops_rpc.go, next
 		// to the namespace guard whose backend id it shares.
-		return s.sopsUnwrap(req)
+		return s.sopsUnwrap(req, cs.asker())
 	// The four below are the management surface behind `av sops keygen | import | ls | rm`
 	// (sops_manage.go). They are RPCs rather than av-side code for the same reason `av setup`
 	// is one: they generate, parse and encode age keys, and av must link neither age nor
@@ -642,13 +664,13 @@ func (s *Server) dispatch(cs *connState, req ipc.Request) ipc.Response {
 	// namespace — `av add`/`av rm` are refused there — and each writes through
 	// sopsplugin.Store, which owns the envelope format.
 	case "sops_keygen":
-		return s.sopsKeygen(req)
+		return s.sopsKeygen(req, cs.asker())
 	case "sops_put":
-		return s.sopsPut(req)
+		return s.sopsPut(req, cs.asker())
 	case "sops_list":
-		return s.sopsList(req)
+		return s.sopsList(req, cs.asker())
 	case "sops_rm":
-		return s.sopsRm(req)
+		return s.sopsRm(req, cs.asker())
 	case "setup":
 		var p ipc.SetupParams
 		if err := json.Unmarshal(req.Params, &p); err != nil {

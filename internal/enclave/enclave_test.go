@@ -25,7 +25,7 @@ func TestErrorIsValueFree(t *testing.T) {
 			t.Fatalf("Wrap error leaked plaintext: %q", err)
 		}
 	}
-	if _, err := Unwrap([]byte(secret)); err != nil {
+	if _, err := Unwrap([]byte(secret), ""); err != nil {
 		if strings.Contains(err.Error(), "PLAINTEXTMUSTNOTLEAK") {
 			t.Fatalf("Unwrap error leaked plaintext: %q", err)
 		}
@@ -39,7 +39,7 @@ func TestEmptyInputRejected(t *testing.T) {
 	if _, err := Wrap(nil); err == nil {
 		t.Fatal("Wrap(nil) must error")
 	}
-	if _, err := Unwrap(nil); err == nil {
+	if _, err := Unwrap(nil, ""); err == nil {
 		t.Fatal("Unwrap(nil) must error")
 	}
 }
@@ -59,7 +59,7 @@ func TestStubUnavailableWhenNoCgo(t *testing.T) {
 	if _, err := Wrap([]byte("x")); err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("Wrap stub: got %v, want %q", err, want)
 	}
-	if _, err := Unwrap([]byte("x")); err == nil || !strings.Contains(err.Error(), want) {
+	if _, err := Unwrap([]byte("x"), ""); err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("Unwrap stub: got %v, want %q", err, want)
 	}
 }

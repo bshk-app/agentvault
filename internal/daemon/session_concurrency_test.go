@@ -40,7 +40,7 @@ func TestUnlockLockNoStrandedKey(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < iterations; j++ {
-				_ = sess.unlockWithUnwrapper(ttl)
+				_ = sess.unlockWithUnwrapper(ttl, "")
 			}
 		}()
 	}
@@ -94,7 +94,7 @@ func TestConcurrentUnlocksShareOneApproval(t *testing.T) {
 	entered := make(chan struct{}, n)
 	release := make(chan struct{})
 	var approvals atomic.Int32
-	sess := NewSession(time.Minute).WithUnwrapper(func() ([]byte, error) {
+	sess := NewSession(time.Minute).WithUnwrapper(func(string) ([]byte, error) {
 		approvals.Add(1)
 		entered <- struct{}{}
 		<-release
@@ -102,7 +102,7 @@ func TestConcurrentUnlocksShareOneApproval(t *testing.T) {
 	})
 
 	errs := make(chan error, n)
-	unlock := func() { errs <- sess.unlockWithUnwrapper(time.Minute) }
+	unlock := func() { errs <- sess.unlockWithUnwrapper(time.Minute, "") }
 	go unlock()
 	<-entered // the first approval is on screen
 	for i := 1; i < n; i++ {
@@ -153,7 +153,7 @@ func TestUnwrapDoesNotJoinPresenceOnlyUnlock(t *testing.T) {
 	<-entered // the presence-only prompt is on screen
 
 	unwrapDone := make(chan error, 1)
-	go func() { unwrapDone <- sess.unlockWithUnwrapper(time.Minute) }()
+	go func() { unwrapDone <- sess.unlockWithUnwrapper(time.Minute, "") }()
 	select {
 	case err := <-unwrapDone:
 		if err != nil {

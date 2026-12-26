@@ -11,8 +11,8 @@ import (
 // stubUnwrapper returns the given identity's bytes, mimicking enclave.Unwrap returning
 // the raw age identity bytes (id.String()+"\n") after a successful Touch ID. This is the
 // presence proof: one biometric covers session-open AND key material.
-func stubUnwrapper(id *age.X25519Identity) func() ([]byte, error) {
-	return func() ([]byte, error) { return []byte(id.String() + "\n"), nil }
+func stubUnwrapper(id *age.X25519Identity) func(string) ([]byte, error) {
+	return func(string) ([]byte, error) { return []byte(id.String() + "\n"), nil }
 }
 
 // TestUnlockWithUnwrapperYieldsIdentity: a session WithUnwrapper unlocked via
@@ -26,7 +26,7 @@ func TestUnlockWithUnwrapperYieldsIdentity(t *testing.T) {
 	if !sess.HasUnwrapper() {
 		t.Fatal("HasUnwrapper must be true after WithUnwrapper")
 	}
-	if err := sess.unlockWithUnwrapper(15 * time.Minute); err != nil {
+	if err := sess.unlockWithUnwrapper(15*time.Minute, ""); err != nil {
 		t.Fatalf("unlockWithUnwrapper: %v", err)
 	}
 	got, err := sess.Identity()
@@ -56,7 +56,7 @@ func TestIdentityZeroizedOnLock(t *testing.T) {
 		t.Fatalf("generate identity: %v", err)
 	}
 	sess := NewSession(15 * time.Minute).WithUnwrapper(stubUnwrapper(id))
-	if err := sess.unlockWithUnwrapper(15 * time.Minute); err != nil {
+	if err := sess.unlockWithUnwrapper(15*time.Minute, ""); err != nil {
 		t.Fatalf("unlockWithUnwrapper: %v", err)
 	}
 	// Capture the backing buffer BEFORE locking; Lock's destroyIssuedLocked zeroizes it.
@@ -79,10 +79,10 @@ func TestIdentityZeroizedOnLock(t *testing.T) {
 // ID) propagates its error and leaves the session LOCKED with no key — unwrap is the
 // presence proof, so a denied unwrap is a denied unlock.
 func TestUnlockWithUnwrapperDeniedStaysLocked(t *testing.T) {
-	sess := NewSession(15 * time.Minute).WithUnwrapper(func() ([]byte, error) {
+	sess := NewSession(15 * time.Minute).WithUnwrapper(func(string) ([]byte, error) {
 		return nil, ErrDenied
 	})
-	err := sess.unlockWithUnwrapper(15 * time.Minute)
+	err := sess.unlockWithUnwrapper(15*time.Minute, "")
 	if !errors.Is(err, ErrDenied) {
 		t.Fatalf("unlockWithUnwrapper must return ErrDenied, got %v", err)
 	}

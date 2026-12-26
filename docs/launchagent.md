@@ -52,7 +52,7 @@ On a build-from-source install the backend reads `launchagent` and the plist lan
 
 ```sh
 av status          # -> "locked"
-av unlock          # -> a real Touch ID prompt appears reading "Unlock AgentVault"
+av unlock          # -> a real Touch ID prompt: "AgentVault is trying to unlock the vault for 15 minutes. Asked by …"
                    #    touch the sensor -> "unlocked for 15m"; av status -> "unlocked, …"
 av unlock          # then press Esc / cancel -> exit 77 "unlock was not approved …"
                    #    (or exit 69 "unlock could not request approval: …")

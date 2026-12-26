@@ -362,7 +362,7 @@ func openAuditLog(socketPath string) audit.Logger {
 // the identity only to construct the backend, and the vault is decrypted lazily inside
 // the backend on each Resolve. Identity bytes never appear in a log or error; errors
 // carry only a path/reason or an OSStatus, never key material.
-func registerBackends(reg *backend.Registry, sess *daemon.Session, srv *daemon.Server, unwrap func([]byte) ([]byte, error), read func() ([]byte, error), presence daemon.Presence) {
+func registerBackends(reg *backend.Registry, sess *daemon.Session, srv *daemon.Server, unwrap unwrapFunc, read func() ([]byte, error), presence daemon.Presence) {
 	registered := []string{}
 
 	vaultPath := os.Getenv("AV_AGE_VAULT")
@@ -492,6 +492,9 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
+// unwrapFunc unwraps the vault identity; reason is the text of the approval prompt.
+type unwrapFunc func(blob []byte, reason string) ([]byte, error)
+
 // tierUnwrapper builds the session unwrapper (the func() ([]byte,error) for
 // sess.WithUnwrapper) for a discovered/provisioned TIER. It is the SSOT the startup
 // discovery path and the live `setup` provisioner both use, so the two never diverge:
@@ -506,29 +509,29 @@ func fileExists(path string) bool {
 // uniform (it just calls the unwrapper) and every tier yields exactly one touch per
 // unlock. SECURITY: the identity bytes flow only back to the session — never to a log or
 // error; the enclave blob/unwrapped bytes likewise never reach a log.
-func tierUnwrapper(tier provision.Tier, encPath, idTxtPath string, presence daemon.Presence, unwrap func([]byte) ([]byte, error), read func() ([]byte, error)) func() ([]byte, error) {
+func tierUnwrapper(tier provision.Tier, encPath, idTxtPath string, presence daemon.Presence, unwrap unwrapFunc, read func() ([]byte, error)) func(reason string) ([]byte, error) {
 	switch tier {
 	case provision.TierKeychain:
-		return func() ([]byte, error) {
-			if err := presence.Prompt("Unlock AgentVault"); err != nil {
+		return func(reason string) ([]byte, error) {
+			if err := presence.Prompt(reason); err != nil {
 				return nil, err
 			}
 			return read()
 		}
 	case provision.TierPlaintext:
-		return func() ([]byte, error) {
-			if err := presence.Prompt("Unlock AgentVault"); err != nil {
+		return func(reason string) ([]byte, error) {
+			if err := presence.Prompt(reason); err != nil {
 				return nil, err
 			}
 			return os.ReadFile(idTxtPath)
 		}
 	default: // enclave: self-prompting via the key ACL; no presence.Prompt here.
-		return func() ([]byte, error) {
+		return func(reason string) ([]byte, error) {
 			blob, err := os.ReadFile(encPath)
 			if err != nil {
 				return nil, err
 			}
-			b, err := unwrap(blob)
+			b, err := unwrap(blob, reason)
 			return b, mapEnclaveErr(err)
 		}
 	}
@@ -540,7 +543,7 @@ func tierUnwrapper(tier provision.Tier, encPath, idTxtPath string, presence daem
 // the live `setup` provisioner (DRY): both pass the config-default identity paths so the
 // closures read the right file/keychain on unlock. SECURITY: no key material is logged
 // here; only the chosen tier is.
-func wireTier(reg *backend.Registry, sess *daemon.Session, srv *daemon.Server, tier provision.Tier, vaultPath string, unwrap func([]byte) ([]byte, error), read func() ([]byte, error), presence daemon.Presence) {
+func wireTier(reg *backend.Registry, sess *daemon.Session, srv *daemon.Server, tier provision.Tier, vaultPath string, unwrap unwrapFunc, read func() ([]byte, error), presence daemon.Presence) {
 	encPath := config.DefaultEnclaveIdentityPath()
 	idTxtPath := config.DefaultPlaintextIdentityPath()
 	switch tier {
@@ -565,14 +568,14 @@ func wireTier(reg *backend.Registry, sess *daemon.Session, srv *daemon.Server, t
 // The unwrapper maps an enclave user-cancel / Touch-ID denial to daemon.ErrDenied via
 // mapEnclaveErr so the unlock handler reports CodeDenied; any other failure stays as-is
 // (→ CodeLocked). SECURITY: the blob and unwrapped bytes never reach a log or error.
-func wireEnclaveBackend(reg *backend.Registry, sess *daemon.Session, unwrap func([]byte) ([]byte, error), encPath, vaultPath string) {
+func wireEnclaveBackend(reg *backend.Registry, sess *daemon.Session, unwrap unwrapFunc, encPath, vaultPath string) {
 	log.Printf("avd: file backend identity: Secure Enclave (hardened; Touch ID on unlock, lazy)")
-	sess.WithUnwrapper(func() ([]byte, error) {
+	sess.WithUnwrapper(func(reason string) ([]byte, error) {
 		blob, err := os.ReadFile(encPath)
 		if err != nil {
 			return nil, err
 		}
-		b, err := unwrap(blob)
+		b, err := unwrap(blob, reason)
 		if err != nil {
 			return nil, mapEnclaveErr(err)
 		}
@@ -639,7 +642,7 @@ var errPromptUnavailable = errors.New("the approval prompt cannot be shown: the 
 //
 // SECURITY: only ipc.SetupParams/SetupResult cross this seam (booleans/tier name + on-disk
 // paths); no secret material is logged, returned, or embedded in an error.
-func makeProvisioner(reg *backend.Registry, sess *daemon.Session, srv *daemon.Server, wrap, unwrap func([]byte) ([]byte, error), store func([]byte) error, read func() ([]byte, error), presence daemon.Presence) func(ipc.SetupParams) (ipc.SetupResult, error) {
+func makeProvisioner(reg *backend.Registry, sess *daemon.Session, srv *daemon.Server, wrap func([]byte) ([]byte, error), unwrap unwrapFunc, store func([]byte) error, read func() ([]byte, error), presence daemon.Presence) func(ipc.SetupParams) (ipc.SetupResult, error) {
 	return func(p ipc.SetupParams) (ipc.SetupResult, error) {
 		// Explicit tier wins; the legacy Plaintext bool is its back-compat alias; else auto.
 		tier := provision.Tier(p.Tier)
@@ -682,14 +685,14 @@ func makeProvisioner(reg *backend.Registry, sess *daemon.Session, srv *daemon.Se
 // presence. This lets CI/e2e exercise setup→unlock→run with no Secure Enclave. It is
 // test-only and env-gated, the same risk profile as AV_TEST_AUTH=allow: the identity is
 // NOT hardware-protected under the stub. Otherwise it returns the real enclave.Wrap and
-// a closure over enclave.Unwrap (so makeProvisioner can take a func value either way).
-func enclaveFuncs() (wrap, unwrap func([]byte) ([]byte, error)) {
+// enclave.Unwrap (so makeProvisioner can take a func value either way).
+func enclaveFuncs() (wrap func([]byte) ([]byte, error), unwrap unwrapFunc) {
 	if os.Getenv("AV_TEST_ENCLAVE") == "stub" {
 		log.Printf("avd: using stub enclave (AV_TEST_ENCLAVE=stub) — identity NOT hardware-protected")
 		identity := func(b []byte) ([]byte, error) { return b, nil }
-		return identity, identity
+		return identity, func(b []byte, _ string) ([]byte, error) { return b, nil }
 	}
-	return enclave.Wrap, func(b []byte) ([]byte, error) { return enclave.Unwrap(b) }
+	return enclave.Wrap, enclave.Unwrap
 }
 
 // keystoreFuncs returns the keychain store/read pair the keychain tier persists and reads

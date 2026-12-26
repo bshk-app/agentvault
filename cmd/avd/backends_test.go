@@ -45,7 +45,7 @@ func TestRegisterBackendsIncludesBitwarden(t *testing.T) {
 		reg,
 		sess,
 		srv,
-		func([]byte) ([]byte, error) { return nil, nil },
+		func([]byte, string) ([]byte, error) { return nil, nil },
 		func() ([]byte, error) { return nil, backend.ErrNotFound },
 		daemon.NewStubPresence(),
 	)

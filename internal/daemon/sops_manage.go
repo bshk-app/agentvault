@@ -48,7 +48,7 @@ import (
 // NEVER appears in the reply — SopsIdentityInfo has no field that could hold it. This is
 // the one path on which a SOPS private key never exists outside this process at all, which
 // is why it is the recommended way to make a key rather than `age-keygen | av sops import`.
-func (s *Server) sopsKeygen(req ipc.Request) ipc.Response {
+func (s *Server) sopsKeygen(req ipc.Request, who string) ipc.Response {
 	var p ipc.SopsKeygenParams
 	if err := json.Unmarshal(req.Params, &p); err != nil {
 		return errResp(req.ID, ipc.CodeBadRequest, err.Error())
@@ -61,14 +61,14 @@ func (s *Server) sopsKeygen(req ipc.Request) ipc.Response {
 	if rejection != nil {
 		return *rejection
 	}
-	if rejection := s.sopsEnsureUnlocked(req.ID, "keygen", p.NoPrompt); rejection != nil {
+	if rejection := s.sopsEnsureUnlocked(req.ID, "keygen", p.NoPrompt, who); rejection != nil {
 		return *rejection
 	}
 	// A name that is already taken makes this a REPLACE rather than a create: it destroys a
 	// key instead of adding one, so it inherits the stored tier and, at the dangerous tier,
 	// costs a presence check. See sopsExisting for both.
 	if old, replacing := sopsExisting(store, p.Name); replacing {
-		if rejection := s.sopsTierGate(req.ID, "keygen", "sops_keygen", sopsReplacePrompt(p.Name), old, p.NoPrompt); rejection != nil {
+		if rejection := s.sopsTierGate(req.ID, "keygen", "sops_keygen", sopsReplacePrompt(p.Name), old, p.NoPrompt, who); rejection != nil {
 			return *rejection
 		}
 		if p.Tier == "" {
@@ -98,7 +98,7 @@ func (s *Server) sopsKeygen(req ipc.Request) ipc.Response {
 // age.ParseX25519Identity and from there into the vault, and reaches no log, no audit entry
 // and no error string — including the parse failure below, which names the identity rather
 // than echoing what the caller sent.
-func (s *Server) sopsPut(req ipc.Request) ipc.Response {
+func (s *Server) sopsPut(req ipc.Request, who string) ipc.Response {
 	var p ipc.SopsPutParams
 	if err := json.Unmarshal(req.Params, &p); err != nil {
 		return errResp(req.ID, ipc.CodeBadRequest, err.Error())
@@ -123,13 +123,13 @@ func (s *Server) sopsPut(req ipc.Request) ipc.Response {
 	if rejection != nil {
 		return *rejection
 	}
-	if rejection := s.sopsEnsureUnlocked(req.ID, "import", p.NoPrompt); rejection != nil {
+	if rejection := s.sopsEnsureUnlocked(req.ID, "import", p.NoPrompt, who); rejection != nil {
 		return *rejection
 	}
 	// Importing over a name that is taken destroys the key that was there — the same
 	// REPLACE sopsKeygen handles, reached from `av sops import` instead. See sopsExisting.
 	if old, replacing := sopsExisting(store, p.Name); replacing {
-		if rejection := s.sopsTierGate(req.ID, "import", "sops_put", sopsReplacePrompt(p.Name), old, p.NoPrompt); rejection != nil {
+		if rejection := s.sopsTierGate(req.ID, "import", "sops_put", sopsReplacePrompt(p.Name), old, p.NoPrompt, who); rejection != nil {
 			return *rejection
 		}
 		if p.Tier == "" {
@@ -152,7 +152,7 @@ func (s *Server) sopsPut(req ipc.Request) ipc.Response {
 // SECURITY: the reply is built from sopsplugin.Info — which has no key field — into
 // SopsIdentityInfo, which has none either. Two structs stand between `av sops ls` output
 // and a private key, and neither has anywhere to put one.
-func (s *Server) sopsList(req ipc.Request) ipc.Response {
+func (s *Server) sopsList(req ipc.Request, who string) ipc.Response {
 	var p ipc.SopsListParams
 	if err := json.Unmarshal(req.Params, &p); err != nil {
 		return errResp(req.ID, ipc.CodeBadRequest, err.Error())
@@ -161,7 +161,7 @@ func (s *Server) sopsList(req ipc.Request) ipc.Response {
 	if rejection != nil {
 		return *rejection
 	}
-	if rejection := s.sopsEnsureUnlocked(req.ID, "ls", p.NoPrompt); rejection != nil {
+	if rejection := s.sopsEnsureUnlocked(req.ID, "ls", p.NoPrompt, who); rejection != nil {
 		return *rejection
 	}
 	infos, err := store.List()
@@ -208,7 +208,7 @@ func (s *Server) sopsList(req ipc.Request) ipc.Response {
 // (sops_namespace.go) — so it must be able to clear an entry ValidateName would reject:
 // junk written by hand, or by any `av add` that predates that guard. Refusing those names
 // here would leave a corrupt entry that breaks `av sops ls` with no way to remove it.
-func (s *Server) sopsRm(req ipc.Request) ipc.Response {
+func (s *Server) sopsRm(req ipc.Request, who string) ipc.Response {
 	var p ipc.SopsRmParams
 	if err := json.Unmarshal(req.Params, &p); err != nil {
 		return errResp(req.ID, ipc.CodeBadRequest, err.Error())
@@ -217,7 +217,7 @@ func (s *Server) sopsRm(req ipc.Request) ipc.Response {
 	if rejection != nil {
 		return *rejection
 	}
-	if rejection := s.sopsEnsureUnlocked(req.ID, "rm", p.NoPrompt); rejection != nil {
+	if rejection := s.sopsEnsureUnlocked(req.ID, "rm", p.NoPrompt, who); rejection != nil {
 		return *rejection
 	}
 	// Read BEFORE the delete, which this RPC previously did not do at all: the stored tier
@@ -228,8 +228,8 @@ func (s *Server) sopsRm(req ipc.Request) ipc.Response {
 	old, found := sopsExisting(store, p.Name)
 	if found {
 		if rejection := s.sopsTierGate(req.ID, "rm", "sops_rm", fmt.Sprintf(
-			"Delete the SOPS identity %q — every file encrypted to it becomes unreadable", p.Name),
-			old, p.NoPrompt); rejection != nil {
+			"delete the SOPS identity %s — every file encrypted to it becomes unreadable", promptName(p.Name)),
+			old, p.NoPrompt, who); rejection != nil {
 			return *rejection
 		}
 	}
@@ -295,7 +295,7 @@ func sopsExisting(store *sopsplugin.Store, name string) (sopsplugin.Identity, bo
 //
 // SECURITY: it takes the name, never the Identity — nothing here can reach a key.
 func sopsReplacePrompt(name string) string {
-	return fmt.Sprintf("Replace the SOPS identity %q — every file encrypted to the old key becomes unreadable", name)
+	return fmt.Sprintf("replace the SOPS identity %s — every file encrypted to the old key becomes unreadable", promptName(name))
 }
 
 // sopsIdentityInfo renders one identity for the wire: its name, its tier, its PUBLIC

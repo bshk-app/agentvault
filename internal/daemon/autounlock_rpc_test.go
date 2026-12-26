@@ -15,8 +15,8 @@ import (
 // countingUnwrapper yields the identity's bytes and records how many times it ran, so a
 // test can assert the on-demand unlock fired exactly once (NoPrompt:false) or never
 // (NoPrompt:true). It mirrors stubUnwrapper but counts the calls.
-func countingUnwrapper(id *age.X25519Identity, n *int32) func() ([]byte, error) {
-	return func() ([]byte, error) {
+func countingUnwrapper(id *age.X25519Identity, n *int32) func(string) ([]byte, error) {
+	return func(string) ([]byte, error) {
 		atomic.AddInt32(n, 1)
 		return []byte(id.String() + "\n"), nil
 	}

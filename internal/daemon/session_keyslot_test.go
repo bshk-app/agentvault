@@ -102,8 +102,8 @@ func sessionState(s *Session) (unlocked bool, kept, issued int, identity bool) {
 // openWithKeys opens s with a vault identity and a backend key in it.
 func openWithKeys(t *testing.T, s *Session, ttl time.Duration) {
 	t.Helper()
-	s.WithUnwrapper(func() ([]byte, error) { return []byte("AGE-SECRET-KEY-1TEST"), nil })
-	if err := s.unwrapAndOpen(ttl); err != nil {
+	s.WithUnwrapper(func(string) ([]byte, error) { return []byte("AGE-SECRET-KEY-1TEST"), nil })
+	if err := s.unwrapAndOpen(ttl, ""); err != nil {
 		t.Fatal(err)
 	}
 	if !s.KeySlot("bw").Put(s.Epoch(), []byte("vault-key")) {

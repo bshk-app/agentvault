@@ -50,3 +50,7 @@ func CheckPeer(c net.Conn) error {
 	}
 	return checkUID(peer, uint32(os.Getuid()))
 }
+
+// PeerPID is 0: the approval prompt on Linux (polkit) shows a fixed text, so the daemon
+// does not look the requester up.
+func PeerPID(net.Conn) int { return 0 }

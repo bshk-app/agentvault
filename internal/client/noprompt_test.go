@@ -56,7 +56,7 @@ func nopromptServer(t *testing.T) string {
 	reg.Register("file", agefile.New(agefile.Static{ID: id}, vaultPath))
 	// Locked session with an unwrapper: the on-demand unlock path is reachable only when
 	// the client does NOT opt out via NoPrompt.
-	sess := daemon.NewSession(15 * time.Minute).WithUnwrapper(func() ([]byte, error) {
+	sess := daemon.NewSession(15 * time.Minute).WithUnwrapper(func(string) ([]byte, error) {
 		return []byte(id.String() + "\n"), nil
 	})
 	srv.SetResolver(daemon.NewResolver(reg, daemon.NewStubPresence(), sess))

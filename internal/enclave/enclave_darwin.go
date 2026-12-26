@@ -37,7 +37,7 @@ package enclave
 
 /*
 #cgo CFLAGS: -fobjc-arc
-#cgo LDFLAGS: -framework Security -framework Foundation
+#cgo LDFLAGS: -framework Security -framework LocalAuthentication -framework Foundation
 #include <stdlib.h>
 
 // av_enclave_blob is a heap-allocated output buffer the native side fills. The Go
@@ -64,7 +64,7 @@ int av_enclave_wrap(const unsigned char *in, int in_len, av_enclave_blob *out);
 // triggers the user-presence ACL -> Touch ID. On success returns 0 and fills *out
 // (caller frees out->data). On failure (incl. user cancel/timeout) returns a
 // nonzero code and leaves *out zeroed. Implemented in enclave_darwin.m.
-int av_enclave_unwrap(const unsigned char *in, int in_len, av_enclave_blob *out);
+int av_enclave_unwrap(const unsigned char *in, int in_len, const char *reason, av_enclave_blob *out);
 */
 import "C"
 
@@ -139,17 +139,23 @@ func Wrap(plaintext []byte) ([]byte, error) {
 // Touch ID (or the configured passcode fallback) must succeed or the Enclave
 // refuses to decrypt.
 //
+// reason is what the system prompt shows after "AgentVault is trying to"; with an empty
+// reason the prompt names none.
+//
 // SECURITY: on any failure (incl. user cancel/timeout, or a tampered/foreign blob)
 // it returns a nil slice and a value-free error and never a partial/zeroed buffer
 // that could be mistaken for plaintext (fail-closed).
-func Unwrap(ciphertext []byte) ([]byte, error) {
+func Unwrap(ciphertext []byte, reason string) ([]byte, error) {
 	if len(ciphertext) == 0 {
 		return nil, errors.New("enclave unwrap: empty ciphertext")
 	}
+	cr := C.CString(reason)
+	defer C.free(unsafe.Pointer(cr))
 	var out C.av_enclave_blob
 	rc := C.av_enclave_unwrap(
 		(*C.uchar)(unsafe.Pointer(&ciphertext[0])),
 		C.int(len(ciphertext)),
+		cr,
 		&out,
 	)
 	if rc != 0 {

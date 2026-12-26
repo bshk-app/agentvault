@@ -56,3 +56,23 @@ func CheckPeer(c net.Conn) error {
 	}
 	return checkUID(peer, uint32(os.Getuid()))
 }
+
+// PeerPID returns the process id of the other end of a unix-socket conn, or 0 when it
+// is not known.
+func PeerPID(c net.Conn) int {
+	uc, ok := c.(*net.UnixConn)
+	if !ok {
+		return 0
+	}
+	raw, err := uc.SyscallConn()
+	if err != nil {
+		return 0
+	}
+	pid := 0
+	_ = raw.Control(func(fd uintptr) {
+		if v, e := unix.GetsockoptInt(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERPID); e == nil {
+			pid = v
+		}
+	})
+	return pid
+}

@@ -34,3 +34,6 @@ func CheckPeer(c net.Conn) error {
 	}
 	return nil
 }
+
+// PeerPID is 0: the process id of the peer is not known on this platform.
+func PeerPID(net.Conn) int { return 0 }

@@ -102,6 +102,12 @@ func NewResolver(reg *backend.Registry, presence Presence, sess *Session, opts .
 // service, because the session redactor/matcher only know cached (normal-tier) values.
 // gitleaks-on-scrub (deferred to Phase 6) is the only layer-2 net for dangerous values.
 func (r *Resolver) Resolve(profile string, manifestBytes []byte) (map[string]string, error) {
+	return r.ResolveFor("", profile, manifestBytes)
+}
+
+// ResolveFor is Resolve for the requester who (describeRequester): a dangerous-tier
+// prompt names it.
+func (r *Resolver) ResolveFor(who, profile string, manifestBytes []byte) (map[string]string, error) {
 	m, err := manifest.Parse(manifestBytes)
 	if err != nil {
 		// A malformed manifest is a client fault, not a daemon fault.
@@ -151,7 +157,7 @@ func (r *Resolver) Resolve(profile string, manifestBytes []byte) (map[string]str
 			// Served from the open session; never prompts mid-run.
 		case manifest.TierDangerous:
 			// Fresh presence per dangerous secret; never cached.
-			if err := r.presence.Prompt(fmt.Sprintf("Allow %q to use %s", profile, name)); err != nil {
+			if err := r.presence.Prompt(promptReason(fmt.Sprintf("use the secret %s for profile %s", promptName(name), promptName(profile)), who)); err != nil {
 				// Audit the denial (metadata only — name+tier, never a value).
 				r.audit.Log(audit.Event{Kind: "denied", Name: name, Tier: string(e.Tier), Profile: profile})
 				return nil, ErrDenied

@@ -59,13 +59,13 @@ type Session struct {
 	mu        sync.Mutex
 	unlocked  bool // fresh sessions are locked until Unlock
 	deadline  time.Time
-	issued    map[string]*lockedValue // logical name -> protected value (mlock + zeroize)
-	det       redact.Detector         // optional gitleaks detector for layer 2
-	unwrapper func() ([]byte, error)  // optional Enclave Unwrap (Touch ID) yielding raw identity bytes
-	identity  *lockedValue            // unwrapped age identity bytes (mlock + zeroize); nil while locked
-	kept      map[string]*lockedValue // key material a backend unlocked for this session (KeySlot)
-	opens     uint64                  // sessions opened so far; tells a shared unlock whether one opened after it asked
-	expiry    *time.Timer             // ends the session at its deadline even when nobody asks (armExpiryLocked)
+	issued    map[string]*lockedValue             // logical name -> protected value (mlock + zeroize)
+	det       redact.Detector                     // optional gitleaks detector for layer 2
+	unwrapper func(reason string) ([]byte, error) // optional Enclave Unwrap (Touch ID) yielding raw identity bytes
+	identity  *lockedValue                        // unwrapped age identity bytes (mlock + zeroize); nil while locked
+	kept      map[string]*lockedValue             // key material a backend unlocked for this session (KeySlot)
+	opens     uint64                              // sessions opened so far; tells a shared unlock whether one opened after it asked
+	expiry    *time.Timer                         // ends the session at its deadline even when nobody asks (armExpiryLocked)
 }
 
 // NewSession returns a LOCKED session with the given default TTL. The session must be
@@ -86,7 +86,7 @@ func (s *Session) WithDetector(d redact.Detector) *Session {
 // identity bytes on unlock. Wiring an unwrapper makes unlock UNWRAP the vault key as its
 // presence proof (see unlockWithUnwrapper); leaving it unset keeps the plain
 // presence-prompt unlock. Mirrors WithDetector's lock + return-self style.
-func (s *Session) WithUnwrapper(f func() ([]byte, error)) *Session {
+func (s *Session) WithUnwrapper(f func(reason string) ([]byte, error)) *Session {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.unwrapper = f
@@ -438,8 +438,8 @@ func (s *Session) setIdentityLocked(b []byte) {
 // letting a Lock() in that window re-lock + nil the identity so the subsequent store
 // stranded a LIVE mlock'd key in a session reporting LOCKED (never zeroized until a later
 // lock). There is now no state where a locked session holds a live identity.
-func (s *Session) unwrapAndOpen(ttl time.Duration) error {
-	b, err := s.unwrapper() // Touch ID — OUTSIDE the lock (do not hold s.mu during a slow prompt)
+func (s *Session) unwrapAndOpen(ttl time.Duration, reason string) error {
+	b, err := s.unwrapper(reason) // Touch ID — OUTSIDE the lock (do not hold s.mu during a slow prompt)
 	if err != nil {
 		return err // failed unwrap: session stays locked, nothing set
 	}
@@ -451,9 +451,10 @@ func (s *Session) unwrapAndOpen(ttl time.Duration) error {
 }
 
 // unlockWithUnwrapper is unwrapAndOpen with one native approval shared by concurrent
-// callers (shareUnlock).
-func (s *Session) unlockWithUnwrapper(ttl time.Duration) error {
-	return s.shareUnlock(unlockByUnwrap, func() error { return s.unwrapAndOpen(ttl) })
+// callers (shareUnlock). reason is the text of the approval prompt; callers that share
+// an approval see the reason of the first one.
+func (s *Session) unlockWithUnwrapper(ttl time.Duration, reason string) error {
+	return s.shareUnlock(unlockByUnwrap, func() error { return s.unwrapAndOpen(ttl, reason) })
 }
 
 // The two ways to open a session. They never share an approval: only the unwrap stores

@@ -51,6 +51,30 @@ If something clears the socket's directory (`~/Library/Caches/agentvault`) under
 login item registered by `av setup` / `av service on` runs it there. See
 [running avd at login](launchagent.md).
 
+## What a Touch ID prompt says
+
+Every prompt of `avd` names what is asked and who asks:
+
+```
+AgentVault is trying to unlock the vault for 15 minutes. Asked by "av run --profile ci
+-- npm test" (started by claude, node) in ~/proj.
+```
+
+- The first part is the operation: unlock the vault, use a `dangerous` secret (with its
+  name and profile), or decrypt, replace or delete a `dangerous` SOPS identity.
+- `Asked by` is the command that connected to `avd`, the programs that started it
+  (shells are left out), and its directory. Of a long path only the last two parts are
+  shown. A command that runs in the background has no "started by" part.
+- This text is information, not proof: a process of your user sets its own arguments and
+  can run a copy of any program under any name. It tells you which of your agents asks;
+  it does not stop a hostile process.
+- On Linux the prompt is the one of polkit, with a fixed text.
+
+A read of a Bitwarden item can show a second prompt, "Bitwarden is trying to unlock your
+vault". The Bitwarden app shows it with its own fixed text; `avd` cannot add to it. It
+comes right after the AgentVault prompt, or with no AgentVault prompt when the vault is
+already unlocked.
+
 ## Touch ID prompt never appears
 
 `av unlock` returns immediately with `locked` and no prompt shows.

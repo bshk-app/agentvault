@@ -35,11 +35,13 @@ type sopsAuth struct {
 	unwraps int
 	deny    bool                // when set, both seams deny (the user cancelled)
 	key     *age.X25519Identity // the VAULT identity the unwrapper yields
+	reasons []string            // the text of every prompt and unwrap, in order
 }
 
-func (a *sopsAuth) Prompt(string) error {
+func (a *sopsAuth) Prompt(reason string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.reasons = append(a.reasons, reason)
 	a.prompts++
 	if a.deny {
 		return ErrDenied
@@ -49,9 +51,10 @@ func (a *sopsAuth) Prompt(string) error {
 
 // unwrap stands in for the Secure Enclave unwrap: it yields the vault identity bytes,
 // exactly as cmd/avd's enclave closure does, so the file backend can decrypt afterwards.
-func (a *sopsAuth) unwrap() ([]byte, error) {
+func (a *sopsAuth) unwrap(reason string) ([]byte, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.reasons = append(a.reasons, reason)
 	a.unwraps++
 	if a.deny {
 		return nil, ErrDenied
@@ -152,7 +155,7 @@ func (f *sopsFixture) seedJunk(t *testing.T, name, value string) {
 // spent rather than the fixture's setup.
 func (f *sopsFixture) open(t *testing.T) {
 	t.Helper()
-	if err := f.sess.unlockWithUnwrapper(DefaultTTL); err != nil {
+	if err := f.sess.unlockWithUnwrapper(DefaultTTL, ""); err != nil {
 		t.Fatalf("open session: %v", err)
 	}
 	f.auth.reset()
@@ -734,6 +737,12 @@ func TestSopsUnwrapDangerousFromLockedCostsTwoChecks(t *testing.T) {
 	}
 	if p, u := f.auth.counts(); p != 1 || u != 1 {
 		t.Fatalf("the first dangerous file on a locked vault cost %d prompts + %d unwraps, want 1 + 1 — the session open, then the fresh per-file check", p, u)
+	}
+	// Both prompts say what is asked and who asks.
+	who := testRequester()
+	want1 := []string{unlockReason(who), promptReason(`decrypt a SOPS file with "prod"`, who)}
+	if got := f.auth.reasons; len(got) != 2 || got[0] != want1[0] || got[1] != want1[1] {
+		t.Fatalf("prompt texts = %q, want %q", got, want1)
 	}
 
 	_, more, want2 := sopsFile(t, key, "second prod file")

@@ -18,6 +18,7 @@
 // Enclave and the keychain entitlement; CI cannot exercise it.
 
 #import <Foundation/Foundation.h>
+#import <LocalAuthentication/LocalAuthentication.h>
 #import <Security/Security.h>
 
 // av_enclave_blob mirrors the C struct declared in enclave_darwin.go: a
@@ -52,13 +53,20 @@ static NSData *av_enclave_tag_data(void) {
 // tag, or NULL if none exists / on error. Caller must CFRelease a non-NULL result.
 // No user presence is required to obtain the REFERENCE; presence is enforced only
 // when the private key is USED to decrypt.
-static SecKeyRef av_enclave_load_private_key(void) {
-    NSDictionary *query = @{
+//
+// ctx, when not nil, is the authentication context of the operations done with the key:
+// the system prompt of the key's ACL shows ctx.localizedReason. Without a context the
+// prompt names no reason.
+static SecKeyRef av_enclave_load_private_key(LAContext *ctx) {
+    NSMutableDictionary *query = [@{
         (id)kSecClass:              (id)kSecClassKey,
         (id)kSecAttrApplicationTag: av_enclave_tag_data(),
         (id)kSecAttrKeyType:        (id)kSecAttrKeyTypeECSECPrimeRandom,
         (id)kSecReturnRef:          @YES,
-    };
+    } mutableCopy];
+    if (ctx != nil) {
+        query[(id)kSecUseAuthenticationContext] = ctx;
+    }
     SecKeyRef key = NULL;
     OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)query,
                                       (CFTypeRef *)&key);
@@ -125,7 +133,7 @@ static SecKeyRef av_enclave_create_private_key(OSStatus *outStatus) {
 // av_enclave_ensure_key creates-or-loads the Enclave key. 0 on success.
 int av_enclave_ensure_key(void) {
     @autoreleasepool {
-        SecKeyRef existing = av_enclave_load_private_key();
+        SecKeyRef existing = av_enclave_load_private_key(nil);
         if (existing != NULL) {
             CFRelease(existing);
             return 0;
@@ -152,7 +160,7 @@ int av_enclave_wrap(const unsigned char *in, int in_len, av_enclave_blob *out) {
         out->data = NULL;
         out->len = 0;
 
-        SecKeyRef priv = av_enclave_load_private_key();
+        SecKeyRef priv = av_enclave_load_private_key(nil);
         if (priv == NULL) {
             return (int)errSecItemNotFound;
         }
@@ -202,7 +210,7 @@ int av_enclave_wrap(const unsigned char *in, int in_len, av_enclave_blob *out) {
 // av_enclave_unwrap decrypts in/in_len with the Enclave PRIVATE key. This triggers
 // the user-presence ACL -> Touch ID. 0 on success with *out filled; nonzero on
 // failure (incl. user cancel/timeout) with *out zeroed.
-int av_enclave_unwrap(const unsigned char *in, int in_len, av_enclave_blob *out) {
+int av_enclave_unwrap(const unsigned char *in, int in_len, const char *reason, av_enclave_blob *out) {
     @autoreleasepool {
         if (out == NULL || in == NULL || in_len <= 0) {
             return (int)errSecParam;
@@ -210,7 +218,14 @@ int av_enclave_unwrap(const unsigned char *in, int in_len, av_enclave_blob *out)
         out->data = NULL;
         out->len = 0;
 
-        SecKeyRef priv = av_enclave_load_private_key();
+        // The reason the prompt shows after "AgentVault is trying to".
+        LAContext *ctx = nil;
+        NSString *why = reason ? [NSString stringWithUTF8String:reason] : nil;
+        if (why.length > 0) {
+            ctx = [[LAContext alloc] init];
+            ctx.localizedReason = why;
+        }
+        SecKeyRef priv = av_enclave_load_private_key(ctx);
         if (priv == NULL) {
             return (int)errSecItemNotFound;
         }

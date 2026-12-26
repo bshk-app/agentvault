@@ -23,7 +23,7 @@ func newUnlockServer(t *testing.T, sess *Session, presence Presence) string {
 		t.Fatal(err)
 	}
 	reg := backend.NewRegistry()
-	reg.Register("mock", mockBE{data: map[string]string{"GH": "ghp_xyz"}})
+	reg.Register("mock", mockBE{data: map[string]string{"GH": "ghp_xyz", "DK": "dk_DANGEROUS"}})
 	srv.SetPresence(presence)
 	srv.SetResolver(NewResolver(reg, presence, sess))
 	go srv.Serve()
@@ -91,7 +91,7 @@ func TestUnlockNoUnwrapperPromptCalled(t *testing.T) {
 // Touch ID) maps to CodeDenied and leaves the session LOCKED — unwrap is the presence
 // proof, so a denied unwrap is a denied unlock.
 func TestUnlockUnwrapDeniedStaysLocked(t *testing.T) {
-	sess := NewSession(15 * time.Minute).WithUnwrapper(func() ([]byte, error) {
+	sess := NewSession(15 * time.Minute).WithUnwrapper(func(string) ([]byte, error) {
 		return nil, ErrDenied
 	})
 	presence := &countingPresence{}

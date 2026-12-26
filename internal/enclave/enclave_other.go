@@ -24,7 +24,7 @@ func Available() bool { return false }
 func Wrap(_ []byte) ([]byte, error) { return nil, errUnavailable }
 
 // Unwrap is unavailable on this build. It never returns plaintext.
-func Unwrap(_ []byte) ([]byte, error) { return nil, errUnavailable }
+func Unwrap(_ []byte, _ string) ([]byte, error) { return nil, errUnavailable }
 
 // IsUserCanceled mirrors the darwin predicate so cmd/avd compiles and cross-compiles
 // everywhere. On this build Unwrap only ever returns errUnavailable (never a Touch ID
